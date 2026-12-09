@@ -104,6 +104,48 @@ const MODULES_DEF = {
     }, {name: 'updatedAt', label: 'Изменён', type: 'date'}]
 }
 
+const PLUGINS_DEF = {
+    name: 'plugins',
+    title: 'Плагины предприятия',
+    strict: false,
+    system: 'plugins',
+    fields: [
+        { name: 'name', label: 'Уникальное имя', type: 'string', required: true },
+        { name: 'title', label: 'Название плагина', type: 'string', required: true },
+        { name: 'description', label: 'Описание', type: 'text' },
+        { name: 'sticker', label: 'Стикер', type: 'string' },
+        { name: 'targetWindow', label: 'Целевое окно', type: 'string', required: true },
+        { name: 'slot', label: 'Расположение', type: 'string', required: true },
+        { name: 'anchorComponent', label: 'Привязка к компоненту', type: 'string' },
+        { name: 'format', label: 'Формат', type: 'string', default: 'vue' },
+        { name: 'code', label: 'Код компонента', type: 'text' },
+        { name: 'isEnabled', label: 'Включен', type: 'boolean', default: true },
+        { name: 'version', label: 'Версия', type: 'number', default: 1 },
+        { name: 'config', label: 'Конфигурация', type: 'json' },
+        { name: 'createdAt', label: 'Создан', type: 'date' },
+        { name: 'updatedAt', label: 'Изменён', type: 'date' }
+    ]
+}
+
+const MENUS_DEF = {
+    name: 'menus',
+    title: 'Меню предприятия',
+    strict: false,
+    system: 'menus',
+    fields: [
+        { name: 'id', label: 'Идентификатор', type: 'string', required: true },
+        { name: 'title', label: 'Название', type: 'string', required: true },
+        { name: 'placeName', label: 'Системное имя (placeName)', type: 'string', required: true },
+        { name: 'order', label: 'Порядок', type: 'number' },
+        { name: 'type', label: 'Тип (menu/module)', type: 'string' },
+        { name: 'requiredRole', label: 'Роли', type: 'json' },
+        { name: 'isActive', label: 'Активен', type: 'boolean' },
+        { name: 'items', label: 'Подпункты', type: 'json' },
+        { name: 'createdAt', label: 'Создано', type: 'date' },
+        { name: 'updatedAt', label: 'Изменено', type: 'date' }
+    ]
+}
+
 export const BASE_DIRECTORY_DEFS = [{
     slug: 'departments',
     title: 'Сотрудники',
@@ -296,15 +338,15 @@ export async function ensureDirectoryStudioCollection(enterpriseId: string, slug
 export const ensureCompanyDb = async (enterpriseId: string): Promise<void> => {
     const {MoloDatabase, DirectoryDefinition} = tenantModels(enterpriseId)
 
-    // 1. База company (профиль + модули)
+    // 1. База company (профиль + модули + плагины + меню)
     const company: any = await MoloDatabase.findOne({name: COMPANY_DB}).lean()
     if (!company) {
         await MoloDatabase.create({
             enterpriseId,
             name: COMPANY_DB,
             title: 'Данные предприятия',
-            description: 'Реквизиты организации',
-            collections: [PROFILE_DEF, MODULES_DEF],
+            description: 'Реквизиты, модули, плагины и меню организации',
+            collections: [PROFILE_DEF, MODULES_DEF, PLUGINS_DEF, MENUS_DEF],
             createdBy: {_id: 'system', name: 'system'}
         })
     } else {
@@ -312,6 +354,8 @@ export const ensureCompanyDb = async (enterpriseId: string): Promise<void> => {
         for (const item of Array.isArray(company.collections) ? company.collections : []) if (item?.name) cols.set(String(item.name), item)
         cols.set(PROFILE_COL, PROFILE_DEF)
         cols.set('modules', MODULES_DEF)
+        cols.set('plugins', PLUGINS_DEF)
+        cols.set('menus', MENUS_DEF)
         await MoloDatabase.updateOne({_id: company._id}, {
             $set: {
                 collections: [...cols.values()],
@@ -325,6 +369,7 @@ export const ensureCompanyDb = async (enterpriseId: string): Promise<void> => {
     await ensureStudioDatabase(enterpriseId, WORKSPACE_DB, 'Пространство', 'Файлы, папки и история версий документов предприятия', WORKSPACE_DEFS)
 
     // 3. Создаем базовые справочники, если еще нет в БД
+    const ALLOWED_DIR_FIELD_TYPES = new Set(['text', 'number', 'date', 'select', 'boolean', 'file', 'link'])
     for (const baseDef of BASE_DIRECTORY_DEFS) {
         const alreadyExists = await DirectoryDefinition.exists({slug: baseDef.slug})
         if (!alreadyExists) {
@@ -335,7 +380,10 @@ export const ensureCompanyDb = async (enterpriseId: string): Promise<void> => {
                 codeLabel: baseDef.codeLabel,
                 titleLabel: baseDef.titleLabel,
                 fields: (baseDef.fields || []).map(f => ({
-                    key: f.name, label: f.label, type: f.type, required: !!(f as any).required
+                    key: f.name,
+                    label: f.label,
+                    type: f.type === 'string' ? 'text' : (ALLOWED_DIR_FIELD_TYPES.has(f.type) ? f.type : 'text'),
+                    required: !!(f as any).required
                 })),
                 isSystem: true
             })
@@ -363,8 +411,20 @@ export const ensureCompanyDb = async (enterpriseId: string): Promise<void> => {
             }))
         })
     }
-
-    const directoryDefs = [...bySlug.values()].map(directoryCollection)
+    const directoryDepartmentsDef = {
+        name: 'directory_departments',
+        title: 'Отделы предприятия',
+        strict: false,
+        system: 'directoryDepartments',
+        fields: [
+            { name: 'name', label: 'Название отдела', type: 'string', required: true },
+            { name: 'key', label: 'Системный ключ', type: 'string', required: true },
+            { name: 'description', label: 'Описание', type: 'text' },
+            { name: 'createdAt', label: 'Создано', type: 'date' },
+            { name: 'updatedAt', label: 'Изменено', type: 'date' }
+        ]
+    }
+    const directoryDefs = [directoryDepartmentsDef, ...[...bySlug.values()].map(directoryCollection)]
     await ensureStudioDatabase(enterpriseId, DIRECTORIES_DB, 'Справочники', 'Справочники предприятия', directoryDefs)
 }
 

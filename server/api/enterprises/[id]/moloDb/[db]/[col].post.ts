@@ -5,6 +5,7 @@ import { defineEventHandler, getRouterParam, readBody, createError } from 'h3'
 import { resolveActor, toHttpError } from '~~/server/utils/moloDb/access'
 import { runDbOp } from '~~/server/utils/moloDb/store'
 import { runModulesOp } from '~~/server/utils/moloDb/systemModules'
+import { runPluginsOp } from '~~/server/utils/moloDb/systemPlugins'
 import { tenantModels } from '~~/server/utils/tenant/tenantDb'
 
 export default defineEventHandler(async (event) => {
@@ -25,6 +26,10 @@ export default defineEventHandler(async (event) => {
                 throw createError({ statusCode: 403, message: 'Серверный код модуля не управляет модулями предприятия' })
             }
             return { success: true, ...(await runModulesOp(event, enterpriseId, body)) }
+        }
+
+        if (colDef?.system === 'plugins' || (db === 'company' && col === 'plugins')) {
+            return { success: true, ...(await runPluginsOp(event, enterpriseId, body)) }
         }
 
         return { success: true, ...(await runDbOp({ enterpriseId, db, col, actor }, body)) }

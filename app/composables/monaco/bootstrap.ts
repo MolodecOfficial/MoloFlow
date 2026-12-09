@@ -13,12 +13,9 @@ import './workers'
 export type MonacoContext = {
     editor: monaco.editor.IStandaloneCodeEditor
     monaco: typeof monaco
-    fs: FileSystem           // API файловая система
-    vfs: VirtualFileSystem   // Виртуальная FS для модулей
+    fs: FileSystem
+    vfs: VirtualFileSystem
     api: ApiService
-    // Пере-регистрирует .ts/.js файлы в реальном TS language service.
-    // Вызывать вместе с fs.loadFiles()/vfs.loadModuleFiles() при любом обновлении набора файлов,
-    // иначе автодополнение/hover/F12 будут показывать устаревшие версии файлов.
     refreshTypes: (files: FileNode[]) => void
 }
 
@@ -27,6 +24,7 @@ export const LANGUAGE_MAP: Record<string, string> = {
     js: 'javascript',
     ts: 'typescript',
     json: 'json',
+    env: 'ini',
     css: 'css',
     scss: 'scss',
     html: 'html',
@@ -60,35 +58,26 @@ export function getMonacoLanguage(format: string): string {
 let themeRegistered = false
 
 export function createMonaco(el: HTMLElement, options?: {
-    // files ожидаются УЖЕ нормализованными: {path, content, language, isServerFile}.
     files?: FileNode[]
     apiBase?: string
     language?: string
     moduleId?: string
     enterpriseId?: string
-    // Вызывается по Ctrl+S. Реальное сохранение (запрос на бэкенд) остаётся
-    // на стороне вызывающего компонента — редактор просто сигнализирует "пользователь хочет сохранить".
     onSave?: () => void
 }) {
-    // Настраиваем TS language service и тему один раз на всё приложение
     setupTypeSystem(monaco)
     if (!themeRegistered) {
         defineMoloTheme(monaco)
         themeRegistered = true
     }
 
-    // Создаем API файловую систему — уже с готовыми файлами, без похода в сеть
     const fs = new FileSystem(options?.files || [], {
         apiBase: options?.apiBase,
         moduleId: options?.moduleId,
         enterpriseId: options?.enterpriseId
     })
 
-    // Создаем виртуальную FS для IntelliSense (используется для .vue-компонентов —
-    // у них нет полноценного языкового сервиса, поэтому для них оставлена
-    // облегчённая, но всё ещё полезная кастомная система автодополнения)
     const vfs = new VirtualFileSystem(monaco)
-
     if (options?.files?.length) {
         vfs.addFiles(options.files.map(f => ({
             path: f.path,
@@ -97,8 +86,6 @@ export function createMonaco(el: HTMLElement, options?: {
         })))
     }
 
-    // .ts/.js файлы дополнительно регистрируем в настоящем TS-компиляторе —
-    // это даёт реальный вывод типов, реальные ошибки и переход к определению (F12)
     const refreshTypes = (files: FileNode[]) => syncExtraLibs(monaco, files)
     refreshTypes(options?.files || [])
 
@@ -142,29 +129,32 @@ export function createMonaco(el: HTMLElement, options?: {
         autoSurround: 'languageDefined',
         codeLens: { enabled: true },
         semanticHighlighting: { enabled: true },
-        // Ниже — то, что реально даёт ощущение "взрослой" IDE:
-        stickyScroll: { enabled: true },              // прилипающий заголовок текущего блока при скролле
-        inlayHints: { enabled: 'on' },                 // подсказки типов серым прямо в коде (как в IntelliJ)
+        stickyScroll: { enabled: true },
+        inlayHints: { enabled: 'on' },
         folding: true,
         foldingStrategy: 'indentation',
         showFoldingControls: 'mouseover',
-        occurrencesHighlight: 'singleFile',            // подсветка всех вхождений выделенного слова
-        linkedEditing: true,                            // синхронное переименование парных HTML/Vue тегов
+        occurrencesHighlight: 'singleFile',
+        linkedEditing: true,
         multiCursorModifier: 'ctrlCmd',
         find: { seedSearchStringFromSelection: 'always', autoFindInSelection: 'multiline' },
         overviewRulerBorder: false,
     })
 
-    // Регистрируем провайдеры (для .vue — кастомные, для .ts/.js реальный TS-сервис уже работает сам)
-    registerCompletionProviders(monaco, fs)
-    registerIntelliSense(monaco, vfs)
-    // Python: сниппеты, автодополнение из файлов модуля, hover (провайдеры регистрируются один раз)
-    registerPythonSupport(monaco)
-    // Подчёркивание синтаксических ошибок — на каждый экземпляр редактора
-    const pythonDiagnostics = attachPythonDiagnostics(monaco, editor)
-    editor.onDidDispose(() => pythonDiagnostics.dispose())
+    const isOwnedModel = (model: monaco.editor.ITextModel) => editor.getModel() === model
 
-    // Регистрируем команды и горячие клавиши
+    const providerDisposables = [
+        ...registerCompletionProviders(monaco, fs, isOwnedModel),
+        ...registerIntelliSense(monaco, vfs, isOwnedModel)
+    ]
+    registerPythonSupport(monaco)
+    const pythonDiagnostics = attachPythonDiagnostics(monaco, editor)
+
+    editor.onDidDispose(() => {
+        providerDisposables.forEach(d => d.dispose())
+        pythonDiagnostics.dispose()
+    })
+
     registerApiCommands(editor, monaco, api, fs, vfs)
     registerKeybindings(editor, monaco, options?.onSave)
 
@@ -180,37 +170,27 @@ export function createMonaco(el: HTMLElement, options?: {
     return ctx
 }
 
-// Горячие клавиши уровня "нормальной IDE"
 function registerKeybindings(
     editor: monaco.editor.IStandaloneCodeEditor,
-    monaco: typeof monaco,
+    monacoNs: typeof monaco,
     onSave?: () => void
 ) {
-    // Ctrl+S / Cmd+S — сохранение. Само сохранение (запрос к API) делает вызывающий
-    // компонент через колбэк onSave — редактор про бэкенд ничего не знает.
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+    editor.addCommand(monacoNs.KeyMod.CtrlCmd | monacoNs.KeyCode.KeyS, () => {
         onSave?.()
     })
 
-    // Shift+Alt+F — форматирование документа (использует встроенный форматтер:
-    // для JSON/CSS/HTML он полноценный, для TS/JS — форматтер из самого TS-компилятора)
-    editor.addCommand(monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF, () => {
+    editor.addCommand(monacoNs.KeyMod.Shift | monacoNs.KeyMod.Alt | monacoNs.KeyCode.KeyF, () => {
         editor.getAction('editor.action.formatDocument')?.run()
     })
-
-    // Ctrl+/ и Ctrl+D уже работают из коробки (toggle comment / select next occurrence)
 }
 
-// Регистрация API команд
 function registerApiCommands(
     editor: monaco.editor.IStandaloneCodeEditor,
-    monaco: typeof monaco,
-    api: ApiService,
+    monacoNs: typeof monaco,
+    _api: ApiService,
     fs: FileSystem,
     vfs: VirtualFileSystem
 ) {
-    // Команда: загрузить файлы из БД (ручное действие пользователя из контекстного меню —
-    // это осознанный поход в сеть по запросу, не автоматический на каждый маунт)
     editor.addAction({
         id: 'load-files-from-db',
         label: 'Load Files from Database',
@@ -222,7 +202,7 @@ function registerApiCommands(
             const code = model.getValue()
             const match = code.match(/moduleId:\s*['"]([^'"]+)['"]/)
             if (match) {
-                const moduleId = match[1]
+                const moduleId = match[1]!
                 const enterpriseId = localStorage.getItem('currentEnterprise')
                     ? JSON.parse(localStorage.getItem('currentEnterprise')!)._id
                     : ''
@@ -233,13 +213,12 @@ function registerApiCommands(
 
                     const files = fs.listFiles()
                     model.setValue(JSON.stringify(files, null, 2))
-                    monaco.editor.setModelLanguage(model, 'json')
+                    monacoNs.editor.setModelLanguage(model, 'json')
                 }
             }
         }
     })
 
-    // Команда: сохранить текущий файл в БД
     editor.addAction({
         id: 'save-current-file',
         label: 'Save Current File to Database',
@@ -254,12 +233,9 @@ function registerApiCommands(
 
             await fs.saveFileToDB(path, content, language)
             vfs.updateFile(path, content)
-
-            console.log(`File ${path} saved to database`)
         }
     })
 
-    // Команда: показать все файлы в файловой системе
     editor.addAction({
         id: 'list-files',
         label: 'List Files',
@@ -276,7 +252,6 @@ function registerApiCommands(
         }
     })
 
-    // Команда: показать виртуальные файлы (IntelliSense)
     editor.addAction({
         id: 'list-virtual-files',
         label: 'List Virtual Files (IntelliSense)',
@@ -292,7 +267,6 @@ function registerApiCommands(
         }
     })
 
-    // Команда: открыть файл
     editor.addAction({
         id: 'open-file',
         label: 'Open File...',
@@ -305,7 +279,7 @@ function registerApiCommands(
                 const model = editor.getModel()
                 if (model && file) {
                     model.setValue(file.content)
-                    monaco.editor.setModelLanguage(model, file.language || 'plaintext')
+                    monacoNs.editor.setModelLanguage(model, file.language || 'plaintext')
                 }
             } else {
                 console.warn(`File ${path} not found`)

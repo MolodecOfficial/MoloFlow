@@ -26,8 +26,10 @@ defineProps<{
 
       <div class="approve-block">
         <table class="codes-table okud-code">
-          <tr><td>Форма по ОКУД</td><td class="bold">0330216</td></tr>
-          <tr><td>по ОКПО</td><td>{{ doc.supplier.okpo }}</td></tr>
+          <tbody>
+            <tr><td>Форма по ОКУД</td><td class="bold">0330216</td></tr>
+            <tr><td>по ОКПО</td><td>{{ doc.supplier.okpo }}</td></tr>
+          </tbody>
         </table>
 
         <div class="approve-stamp">

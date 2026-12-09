@@ -24,7 +24,7 @@ const buildProfile = (input: Record<string, any>) => ({
     okved: str(input.okved)
 })
 
-export const createEnterprise = async (input: Record<string, any>) => {
+export const createEnterprise = async (input: Record<string, any>, creatorUserId?: string) => {
     const profile = buildProfile(input)
     const keypass = str(input.keypass)
 
@@ -35,11 +35,14 @@ export const createEnterprise = async (input: Record<string, any>) => {
         throw createError({ statusCode: 409, statusMessage: 'Предприятие с таким ИНН уже зарегистрировано' })
     }
 
+    const members = creatorUserId ? [{ userId: creatorUserId, role: 'Администратор' }] : []
+
     const created: any = await Enterprise.create({
         enterpriseName: profile.enterpriseName,
         inn: profile.inn,
         keypass: await bcrypt.hash(keypass, 10),
-        status: 'provisioning'
+        status: 'provisioning',
+        members
     })
     const id = String(created._id)
 

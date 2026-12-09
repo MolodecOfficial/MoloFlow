@@ -82,6 +82,7 @@ const cleanTitle = (text: string) => {
 // Определение подходящего стикера для группы меню
 const getGroupSticker = (id: string, title: string) => {
   const t = (title || '').toLowerCase()
+  if (t.includes('плагин')) return 'puzzle'
   if (id === 'custom_dynamic_modules' || id === 'custom_modules' || t.includes('модул')) return 'it'
   if (t.includes('склад') || t.includes('товар') || t.includes('номенклатур')) return 'warehouse'
   if (t.includes('финанс') || t.includes('бухгалтер') || t.includes('счет')) return 'finance'
@@ -96,22 +97,44 @@ const getGroupSticker = (id: string, title: string) => {
 }
 
 const allGroups = computed(() => {
-  const groups = Array.isArray(menuGroups.value) ? [...menuGroups.value] : []
+  const rawGroups = Array.isArray(menuGroups.value) ? [...menuGroups.value] : []
   const dynamicItems = createDynamicItems()
 
   if (dynamicItems.length > 0) {
-    groups.push({
+    rawGroups.push({
       id: 'custom_dynamic_modules',
       title: 'Мои модули',
       items: dynamicItems
     })
   }
 
-  return groups.map((g: any, idx: number) => ({
-    ...g,
-    id: g.id || g.groupId || g._id || `group_${idx}`,
-    items: g.items || []
-  }))
+  // Защита от дубликатов групп в UI
+  const uniqueMap = new Map<string, any>()
+  for (const g of rawGroups) {
+    const key = String(g.id || g.placeName || g.title || g.groupId || g._id)
+    if (!uniqueMap.has(key)) {
+      uniqueMap.set(key, {
+        ...g,
+        id: g.id || g.groupId || g._id || key,
+        items: g.items || []
+      })
+    } else {
+      // Объединяем уникальные пункты меню
+      const existing = uniqueMap.get(key)
+      const existingItems = Array.isArray(existing.items) ? existing.items : []
+      const seenItemKeys = new Set(existingItems.map((it: any) => String(it.id || it.placeName || it.title)))
+      for (const it of (g.items || [])) {
+        const itemKey = String(it.id || it.placeName || it.title)
+        if (!seenItemKeys.has(itemKey)) {
+          existingItems.push(it)
+          seenItemKeys.add(itemKey)
+        }
+      }
+      existing.items = existingItems
+    }
+  }
+
+  return Array.from(uniqueMap.values())
 })
 
 const orbClasses = computed(() => ({
@@ -138,6 +161,19 @@ const loadAll = async (force = false) => {
     if (allGroups.value.length > 0 && !activeGroupId.value) {
       activeGroupId.value = allGroups.value[0].id
     }
+  }
+}
+
+const syncingMenu = ref(false)
+const handleSyncMenu = async () => {
+  syncingMenu.value = true
+  try {
+    await loadAll(true)
+    addLog('info', 'Меню синхронизировано с базой данных')
+  } catch (err: any) {
+    addLog('error', `Ошибка синхронизации: ${err?.message || err}`)
+  } finally {
+    syncingMenu.value = false
   }
 }
 
@@ -371,7 +407,7 @@ onUnmounted(() => {
 <template>
   <div class="deck-wrapper">
     <div class="launcher-row" @mouseenter="onLockEnter" @mouseleave="onLockLeave">
-      <button class="launcher-btn" :class="{ open: isOpen }" @click="togglePanel">
+      <UIMoloButton class="launcher-btn" :class="{ open: isOpen }" @click="togglePanel">
         <span class="orb" :class="orbClasses">
           <span class="orb-ring" :class="orbClasses"></span>
           <span class="orb-ring delay" :class="orbClasses"></span>
@@ -379,7 +415,7 @@ onUnmounted(() => {
         </span>
         <span class="launcher-text">Меню</span>
         <span class="launcher-kbd">Ctrl + Q</span>
-      </button>
+      </UIMoloButton>
 
       <div v-if="loading" class="loading-inline">
         <UIMoloLoaders wnd-loader />
@@ -403,7 +439,17 @@ onUnmounted(() => {
                       @keydown.esc="closePanel"
                   />
                 </div>
-                <UIMoloButton class="small close" title="Закрыть (Esc)" @click="closePanel"><UIMoloSticker name="x" :size="14" /></UIMoloButton>
+                <div class="deck-header-actions">
+                  <UIMoloButton
+                      class="small transparent"
+                      title="Синхронизировать меню"
+                      :loading="syncingMenu"
+                      @click="handleSyncMenu"
+                  >
+                    <UIMoloSticker name="refresh" :size="14" />
+                  </UIMoloButton>
+                  <UIMoloButton class="small close" title="Закрыть (Esc)" @click="closePanel"><UIMoloSticker name="x" :size="14" /></UIMoloButton>
+                </div>
               </div>
 
               <div v-if="searchQuery.trim()" class="search-mode">
@@ -697,6 +743,13 @@ onUnmounted(() => {
   color: white;
 }
 
+.deck-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .prompt-box {
   flex: 1;
   display: flex;
@@ -732,41 +785,9 @@ onUnmounted(() => {
   display: flex;
   min-height: 0;
   flex: 1;
+  padding: 0 20px 20px;
 }
 
-.rail {
-  position: relative;
-  width: 220px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--panel-border);
-  overflow-y: auto;
-  padding: 6px;
-}
-
-.rail-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 10px 9px 14px;
-  border-radius: 10px;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  text-align: left;
-  transition: background 0.15s, color 0.15s;
-  color: white;
-}
-
-.rail-item:hover {
-  background: rgba(255, 255, 255, 0.05);
-  color: #fff;
-}
-
-.rail-item.active {
-  background: rgba(91, 141, 239, 0.15);
-  color: white;
-}
 
 .rail-sticker-wrap {
   width: 24px;
@@ -837,6 +858,7 @@ onUnmounted(() => {
 .menu-btn {
   display: flex;
   justify-content: start;
+  gap: 10px;
 }
 
 .items-grid {
@@ -931,35 +953,6 @@ onUnmounted(() => {
 @keyframes pulse-text {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.5; }
-}
-
-.restart-btn {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-muted);
-  transition: color 0.2s, transform 0.2s, background 0.2s;
-}
-
-.restart-btn:hover {
-  background: rgba(110, 162, 255, 0.15);
-  transform: rotate(180deg);
-}
-
-.restart-btn.spinning {
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  0% { transform: rotate(0deg); }
-  100% { transform: rotate(360deg); }
 }
 
 .search-mode {
@@ -1084,7 +1077,6 @@ onUnmounted(() => {
 }
 
 .launcher-btn:focus-visible,
-.rail-item:focus-visible,
 .item-card:focus-visible,
 .search-row:focus-visible {
   outline: 2px solid var(--borber-color_main);
@@ -1106,22 +1098,6 @@ onUnmounted(() => {
   }
   .deck-body {
     flex-direction: column;
-  }
-  .rail {
-    width: 100%;
-    display: flex;
-    gap: 4px;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: thin;
-    border-right: none;
-    border-bottom: 1px solid var(--panel-border);
-    padding: 8px;
-  }
-  .rail-item {
-    flex-shrink: 0;
-    width: auto;
-    min-height: 44px;
   }
   .rail-label {
     max-width: 100px;
@@ -1188,9 +1164,7 @@ onUnmounted(() => {
 @media (hover: none) and (pointer: coarse) {
   .item-card,
   .search-row,
-  .rail-item,
-  .launcher-btn,
-  .restart-btn {
+  .launcher-btn {
     min-height: 40px;
   }
 }

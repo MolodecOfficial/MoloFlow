@@ -6,6 +6,10 @@ import { ROLE_DEFAULT_PERMISSIONS } from '~/types/permissions'
 // Поля, которые нельзя отдавать клиенту
 const SENSITIVE_FIELDS = ['keypass', 'keyPass', 'password', 'passwordHash', 'token', 'secret']
 
+// Быстрый серверный кэш (TTL 5 секунд) для мгновенного ответа при параллельных запросах
+const ME_CACHE_TTL_MS = 5000
+const meCache = new Map<string, { at: number; data: any }>()
+
 /**
  * GET /api/enterprises/:id/me
  * Возвращает АКТУАЛЬНУЮ роль текущего пользователя в предприятии, права,
@@ -17,6 +21,12 @@ export default defineEventHandler(async (event) => {
 
     const enterpriseId = getRouterParam(event, 'id') as string
     const { enterprise, effectiveRole, user, userId } = await checkEnterpriseAccess(event, enterpriseId)
+
+    const cacheKey = `${enterpriseId}:${userId}`
+    const cached = meCache.get(cacheKey)
+    if (cached && (Date.now() - cached.at < ME_CACHE_TTL_MS)) {
+        return cached.data
+    }
 
     const plain: any = typeof enterprise.toObject === 'function' ? enterprise.toObject() : { ...enterprise }
     for (const field of SENSITIVE_FIELDS) delete plain[field]
@@ -40,7 +50,7 @@ export default defineEventHandler(async (event) => {
         }
     })
 
-    return {
+    const result = {
         role: effectiveRole,
         permissions: ROLE_DEFAULT_PERMISSIONS[effectiveRole] || [],
         user: {
@@ -52,4 +62,12 @@ export default defineEventHandler(async (event) => {
         },
         enterprise: { ...plain, _id: String(plain._id), members }
     }
+
+    meCache.set(cacheKey, { at: Date.now(), data: result })
+    if (meCache.size > 200) {
+        const oldest = meCache.keys().next().value
+        if (oldest) meCache.delete(oldest)
+    }
+
+    return result
 })

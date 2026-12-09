@@ -9,7 +9,7 @@ import { createError, defineEventHandler, readBody } from 'h3'
 const MAX_BYTES = 10 * 1024 * 1024 // 10 МБ на ответ
 const TIMEOUT_MS = 60_000 // 60 секунд (для Telegram long-polling)
 const MAX_REDIRECTS = 3
-const ALLOWED_METHODS = ['GET', 'POST']
+const ALLOWED_METHODS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH']
 const FORBIDDEN_HEADERS = new Set(['host', 'content-length', 'connection', 'transfer-encoding', 'cookie'])
 
 const allowPrivate = () => process.env.MOLO_API_PROXY_ALLOW_PRIVATE === 'true'
@@ -100,7 +100,7 @@ export default defineEventHandler(async (event) => {
 
     const method = String(input?.method || 'GET').toUpperCase()
     if (!ALLOWED_METHODS.includes(method)) {
-        throw createError({ statusCode: 400, statusMessage: 'Поддерживаются только GET и POST' })
+        throw createError({ statusCode: 400, statusMessage: `Метод ${method} не поддерживается` })
     }
 
     let url: URL
@@ -119,10 +119,12 @@ export default defineEventHandler(async (event) => {
         if (!key || FORBIDDEN_HEADERS.has(key.toLowerCase())) continue
         headers[key] = String(v)
     }
-    const body = method === 'POST' && input?.body ? String(input.body) : undefined
+    const body = ['POST', 'PUT', 'PATCH'].includes(method) && input?.body ? String(input.body) : undefined
     if (body) {
         headers['Content-Length'] = String(Buffer.byteLength(body))
         if (!Object.keys(headers).some(h => h.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json'
+    } else if (['POST', 'PUT', 'PATCH'].includes(method)) {
+        headers['Content-Length'] = '0'
     }
 
     try {
@@ -144,14 +146,6 @@ export default defineEventHandler(async (event) => {
                     delete headers['Content-Length']
                 }
                 continue
-            }
-
-            if (res.status < 200 || res.status >= 300) {
-                throw createError({
-                    statusCode: 502,
-                    statusMessage: `API ответил статусом ${res.status}`,
-                    data: { upstreamStatus: res.status, snippet: res.body.toString('utf8').slice(0, 300) },
-                })
             }
 
             return {

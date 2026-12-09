@@ -1,32 +1,34 @@
 // server/api/menu/init.post.ts
-import { Menu } from '~~/server/models/menu.model'
-import { seedDefaultMenu } from '~~/server/utils/seeds/defaultMenuSeed'
+// Ручная или повторная инициализация меню конкретного предприятия в его локальной базе данных.
+import { defineEventHandler, getQuery, readBody, createError } from 'h3'
+import { syncTenantMenu } from '~~/server/utils/seeds/defaultMenuSeed'
 
-export default defineEventHandler(async () => {
+export default defineEventHandler(async (event) => {
     try {
-        const existingGroups = await Menu.countDocuments()
+        const query = getQuery(event)
+        const body = (await readBody(event).catch(() => ({}))) || {}
+        const enterpriseId = String(body.enterpriseId || query.enterpriseId || '').trim()
+        const force = body.force === true || query.force === 'true'
 
-        if (existingGroups > 0) {
-            return {
-                message: 'Меню уже инициализировано',
-                initialized: false,
-                count: existingGroups
-            }
+        if (!enterpriseId) {
+            throw createError({
+                statusCode: 400,
+                message: 'enterpriseId обязателен для инициализации меню'
+            })
         }
 
-        await seedDefaultMenu()
-        const savedCount = await Menu.countDocuments()
+        await syncTenantMenu(enterpriseId, force)
 
         return {
-            message: 'Полное дерево меню инициализировано',
-            initialized: true,
-            count: savedCount
+            success: true,
+            message: 'Меню предприятия успешно синхронизировано и обновлено',
+            initialized: true
         }
     } catch (error: any) {
         console.error('❌ Ошибка в POST /api/menu/init:', error.message)
         throw createError({
-            statusCode: 500,
-            message: error.message || 'Ошибка инициализации меню'
+            statusCode: error.statusCode || 500,
+            message: error.message || 'Ошибка синхронизации меню'
         })
     }
 })

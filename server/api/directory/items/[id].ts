@@ -73,7 +73,7 @@ export default defineEventHandler(async (event) => {
 
                 if (body.attributes.department) {
                     const deptName = String(body.attributes.department).trim()
-                    const dept = await Department.findOne({
+                    const dept: any = await Department.findOne({
                         $or: [
                             { name: new RegExp(`^${deptName}$`, 'i') },
                             { key: deptName.toLowerCase() }

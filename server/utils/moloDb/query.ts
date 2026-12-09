@@ -162,7 +162,7 @@ export function buildSort(coll: CollectionDef, sort: any): Record<string, 1 | -1
         out[t.path] = dir
     }
     // стабильный порядок для постраничной выдачи
-    if (!('_id' in out)) out._id = Object.values(out)[0]
+    if (!('_id' in out)) out._id = (Object.values(out)[0] ?? -1) as (1 | -1)
     return out
 }
 
@@ -224,5 +224,3 @@ export function equalityFields(coll: CollectionDef, filter: any): Record<string,
     }
     return out
 }
-
-export { LIMITS }

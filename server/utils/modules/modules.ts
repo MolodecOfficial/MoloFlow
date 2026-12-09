@@ -1,4 +1,4 @@
-// server/utils/modules.ts
+// server/utils/modules/modules.ts
 // Модули предприятия живут в его БД. Глобальный ModuleCatalog — только метаданные.
 import { createError, type H3Event } from 'h3'
 import { tenantModels } from '~~/server/utils/tenant/tenantDb'
@@ -40,7 +40,6 @@ const normalizeFiles = (raw: unknown) => {
     })
 }
 
-// partial = true: в результат попадают только поля, которые есть в body
 const buildFields = (body: Record<string, any>, partial: boolean) => {
     const has = (k: string) => !partial || Object.prototype.hasOwnProperty.call(body, k)
     const out: Record<string, any> = {}
@@ -88,7 +87,6 @@ const buildFields = (body: Record<string, any>, partial: boolean) => {
     return out
 }
 
-/** Документ (mongoose или lean) → формат, который ждёт клиент */
 export const toClientModule = (raw: any, minimal = false) => {
     const d = typeof raw?.toObject === 'function' ? raw.toObject() : raw
     const base = {
@@ -121,7 +119,6 @@ export const toClientModule = (raw: any, minimal = false) => {
     }
 }
 
-/** Ключ может быть fileName или _id */
 export const findModule = (enterpriseId: string, key: string) => {
     const { DynamicModule } = tenantModels(enterpriseId)
     const or: Record<string, unknown>[] = [{ fileName: key }]
@@ -129,7 +126,6 @@ export const findModule = (enterpriseId: string, key: string) => {
     return DynamicModule.findOne({ $or: or }).lean()
 }
 
-/** Глобальный каталог — только метаданные. Вызывается после каждого изменения модуля. */
 export const syncCatalog = async (enterpriseId: string, raw: any) => {
     const d = typeof raw?.toObject === 'function' ? raw.toObject() : raw
     await ModuleCatalog.updateOne(
@@ -153,11 +149,6 @@ export const syncCatalog = async (enterpriseId: string, raw: any) => {
     )
 }
 
-/**
- * Синхронизирует каталог браузера с реальными модулями во всех базах предприятий.
- * Код модулей остаётся в tenant-БД, а ModuleCatalog хранит только метаданные.
- * Повторный запуск безопасен; результат кэшируется на 30 секунд.
- */
 let catalogRefreshAt = 0
 let catalogRefreshPromise: Promise<void> | null = null
 export const refreshModuleCatalog = async (force = false): Promise<void> => {
@@ -180,7 +171,6 @@ export const refreshModuleCatalog = async (force = false): Promise<void> => {
                 await syncCatalog(enterpriseId, doc)
             }
 
-            // Удаляем только записи каталога этого предприятия, которых больше нет в его БД.
             const ids = docs.map((doc) => doc._id)
             await ModuleCatalog.deleteMany({
                 enterpriseId,
@@ -198,7 +188,6 @@ export const refreshModuleCatalog = async (force = false): Promise<void> => {
     }
 }
 
-/** Владелец или администратор/управляющий. Право MODULES_DEV проверяет checkEnterpriseAccess. */
 export const assertModuleAccess = async (event: H3Event, enterpriseId: string, doc: { createdBy?: { _id?: string } }) => {
     const { currentMember, effectiveRole } = await checkEnterpriseAccess(event, enterpriseId)
     const privileged = effectiveRole === 'Администратор' || effectiveRole === 'Управляющий'
@@ -241,27 +230,35 @@ export const updateModule = async (
     event: H3Event,
     enterpriseId: string,
     moduleId: string,
-    body: Record<string, any>
+    body: Record<string, any>,
+    opts: { preloadedDoc?: any } = {}
 ) => {
     const { DynamicModule } = tenantModels(enterpriseId)
     if (!isOid(moduleId)) throw bad('Некорректный ID модуля')
 
-    const doc: any = await DynamicModule.findById(moduleId)
+    const doc: any = opts.preloadedDoc || await DynamicModule.findById(moduleId)
     if (!doc) throw bad('Модуль не найден', 404)
     await assertModuleAccess(event, enterpriseId, doc)
 
     const fields = buildFields(body, true)
+    const metaChanged = ['name', 'fileName', 'description', 'format', 'tags', 'isPublic', 'isActive', 'previewImage']
+        .some((k) => Object.prototype.hasOwnProperty.call(fields, k))
+
     doc.set({ ...fields, version: (doc.version || 1) + 1 })
     try {
         await doc.save()
     } catch (e) {
         return dupGuard(e, fields.fileName)
     }
-    await syncCatalog(enterpriseId, doc)
+
+    if (metaChanged) {
+        await syncCatalog(enterpriseId, doc)
+    } else {
+        void syncCatalog(enterpriseId, doc).catch(() => {})
+    }
     return doc
 }
 
-/** POST с _id существующего модуля — обновление, без _id — создание */
 export const saveModule = async (
     event: H3Event,
     enterpriseId: string,
@@ -277,7 +274,6 @@ export const saveModule = async (
     return createModule(enterpriseId, actor, body)
 }
 
-/** Порядок: меню → модуль → каталог. Сбой оставит модуль, и удаление можно повторить. */
 export const removeModule = async (event: H3Event, enterpriseId: string, moduleId: string) => {
     const { DynamicModule, Menu } = tenantModels(enterpriseId)
     if (!isOid(moduleId)) throw bad('Некорректный ID модуля')
@@ -302,7 +298,6 @@ export const removeModule = async (event: H3Event, enterpriseId: string, moduleI
     return { fileName: doc.fileName }
 }
 
-/** Для публичных маршрутов: по глобальному каталогу определяем предприятие и проверяем доступ */
 export const resolvePublicModule = async (event: H3Event, moduleId: string): Promise<string> => {
     if (!isOid(moduleId)) throw bad('Module not found', 404)
     const cat: any = await ModuleCatalog.findById(moduleId).lean()

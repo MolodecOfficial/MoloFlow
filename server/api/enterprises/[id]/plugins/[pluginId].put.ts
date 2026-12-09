@@ -1,81 +1,49 @@
-import { Plugin } from '~~/server/models/plugin.model'
+import { defineEventHandler, getRouterParam, readBody, createError } from 'h3'
 import { tenantModels } from '~~/server/utils/tenant/tenantDb'
 
 export default defineEventHandler(async (event) => {
-    const enterpriseId = getRouterParam(event, 'enterpriseId')
+    const enterpriseId = getRouterParam(event, 'id') || getRouterParam(event, 'enterpriseId')
     const pluginId = getRouterParam(event, 'pluginId')
     if (!enterpriseId || !pluginId) {
         throw createError({ statusCode: 400, message: 'ID предприятия или плагина не указан' })
     }
 
-    const body = await readBody(event)
+    const body = (await readBody(event)) || {}
+    const { Plugin } = tenantModels(enterpriseId)
 
-    const existing = await Plugin.findOne({ _id: pluginId, enterpriseId, isActive: true })
+    const existing = await Plugin.findOne({
+        $or: [{ _id: pluginId }, { name: pluginId }],
+        isActive: { $ne: false }
+    })
+
     if (!existing) {
         throw createError({ statusCode: 404, message: 'Плагин не найден' })
     }
 
-    let targetFileName = existing.targetFileName
-    let targetModuleId = existing.targetModuleId
-
-    // Если fileName цели меняется — переваливаем привязку заново,
-    // с той же валидацией существования, что и при создании.
-    if (body.targetFileName && body.targetFileName !== existing.targetFileName) {
-        const targetModule = await tenantModels(enterpriseId).DynamicModule.findOne({
-            enterpriseId,
-            fileName: body.targetFileName,
-            isActive: true
-        }).select('_id fileName').lean()
-
-        if (!targetModule) {
-            throw createError({
-                statusCode: 404,
-                message: `Модуль с fileName "${body.targetFileName}" не найден в этом предприятии`
-            })
-        }
-
-        targetFileName = targetModule.fileName
-        targetModuleId = targetModule._id
-    }
-
     const updateData: any = {
-        name: body.name ?? existing.name,
-        description: body.description ?? existing.description,
-        targetFileName,
-        targetModuleId,
-        isEnabled: body.isEnabled !== undefined ? !!body.isEnabled : existing.isEnabled
+        updatedAt: new Date()
     }
 
-    if (body.files) {
-        updateData.files = body.files.map((file: any) => ({
-            name: file.name,
-            path: file.path,
-            format: file.format,
-            code: file.code || '',
-            isServerFile: file.isServerFile || false,
-            size: file.size || 0
-        }))
-    }
-    if (body.dependencies) {
-        updateData.dependencies = new Map(Object.entries(body.dependencies))
-    }
-    if (body.devDependencies) {
-        updateData.devDependencies = new Map(Object.entries(body.devDependencies))
-    }
+    if (body.title !== undefined) updateData.title = String(body.title).trim()
+    if (body.description !== undefined) updateData.description = body.description
+    if (body.sticker !== undefined) updateData.sticker = body.sticker
+    if (body.targetWindow !== undefined) updateData.targetWindow = body.targetWindow
+    if (body.slot !== undefined) updateData.slot = body.slot
+    if (body.anchorComponent !== undefined) updateData.anchorComponent = body.anchorComponent
+    if (body.format !== undefined) updateData.format = body.format
+    if (body.code !== undefined) updateData.code = body.code
+    if (body.files !== undefined) updateData.files = body.files
+    if (body.dependencies !== undefined) updateData.dependencies = body.dependencies
+    if (body.devDependencies !== undefined) updateData.devDependencies = body.devDependencies
+    if (body.isEnabled !== undefined) updateData.isEnabled = !!body.isEnabled
+    if (body.version !== undefined) updateData.version = Number(body.version) + 1
+    if (body.config !== undefined) updateData.config = body.config
 
-    let plugin
-    try {
-        plugin = await Plugin.findOneAndUpdate(
-            { _id: pluginId, enterpriseId, isActive: true },
-            { $set: updateData },
-            { new: true }
-        )
-    } catch (err: any) {
-        if (err?.code === 11000) {
-            throw createError({ statusCode: 409, message: 'Плагин с таким именем уже существует для этого модуля' })
-        }
-        throw err
-    }
+    const updated = await Plugin.findByIdAndUpdate(
+        existing._id,
+        { $set: updateData },
+        { new: true }
+    ).lean()
 
-    return { success: true, plugin }
+    return { success: true, plugin: updated }
 })

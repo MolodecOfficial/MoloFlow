@@ -36,7 +36,7 @@ const getDirectoryTitle = (slug: string): string => {
 
 const filteredItems = computed(() => {
   const q = (props.query || '').toLowerCase().trim()
-  if (!q) return props.items.slice(0, 20)
+  if (!q) return props.items.slice(0, 40)
 
   // Словарь алиасов для проверки по синонимам
   const aliasToSlugMap = new Map<string, string>()
@@ -84,6 +84,28 @@ function selectCurrent(fieldVal?: string) {
 function toggleExpand(id: string, e: MouseEvent) {
   e.stopPropagation()
   expandedItemId.value = expandedItemId.value === id ? null : id
+}
+
+function isImageValue(val: any): boolean {
+  if (typeof val !== 'string') return false
+  return val.startsWith('data:image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(val)
+}
+
+function getItemImage(item: DirectoryLookupItem): string | null {
+  const attrs = item.raw || {}
+  const candidate = attrs.avatar || attrs.photo || attrs.logo || attrs.image || attrs.cover
+  if (isImageValue(candidate)) return candidate
+
+  const fieldVal = item.availableFields?.find(f => ['avatar', 'photo', 'logo', 'image', 'cover'].includes(f.key))?.value
+  if (isImageValue(fieldVal)) return fieldVal
+
+  return null
+}
+
+function getInitials(value: string): string {
+  const parts = String(value || '').trim().split(/\s+/).filter(Boolean)
+  if (!parts.length) return '?'
+  return parts.slice(0, 2).map(part => part[0].toUpperCase()).join('')
 }
 
 function handleKeyDown(e: KeyboardEvent) {
@@ -142,8 +164,14 @@ defineExpose({
               @click="emit('select', item)"
               @mouseenter="selectedIndex = idx"
           >
-            <div class="item-avatar">
-              {{ (item.title || 'С')[0].toUpperCase() }}
+            <img
+                v-if="getItemImage(item)"
+                :src="getItemImage(item)!"
+                class="item-avatar-img"
+                alt=""
+            />
+            <div v-else class="item-avatar">
+              {{ getInitials(item.title) }}
             </div>
 
             <div class="item-details">
@@ -287,6 +315,15 @@ defineExpose({
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.item-avatar-img {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.15);
 }
 
 .item-details {

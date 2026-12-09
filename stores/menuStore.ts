@@ -15,6 +15,18 @@ export const useMenuStore = defineStore('menu', () => {
     const selectedGroupId = ref<string>('')
     const selectedParentId = ref<string | null>(null)
 
+    const buildLocationsFromGroups = (groups: any[]) =>
+        (groups || []).map((g: any) => ({
+            groupId: g._id || g.id,
+            groupTitle: g.title,
+            locations: (g.items || []).map((item: any) => ({
+                id: item.id || item._id,
+                title: item.title,
+                placeName: item.placeName,
+                type: item.type
+            }))
+        }))
+
     const loadMenu = async (role = 'Администратор', force = false) => {
         if (!force && menuLoaded.value) return
         menuLoading.value = true
@@ -23,10 +35,13 @@ export const useMenuStore = defineStore('menu', () => {
             const data: any = await $fetch('/api/menu', {
                 query: {
                     role,
-                    enterpriseId: enterpriseId || undefined
+                    enterpriseId: enterpriseId || undefined,
+                    force: force ? 'true' : undefined
                 }
             })
             menuGroups.value = data.groups || []
+            tree.value = menuGroups.value
+            locations.value = buildLocationsFromGroups(menuGroups.value)
             menuLoaded.value = true
         } catch (e) {
             console.error('[MenuStore] Ошибка загрузки меню:', e)
@@ -36,10 +51,15 @@ export const useMenuStore = defineStore('menu', () => {
         }
     }
 
-    const loadLocations = async (enterpriseId?: string) => {
+    const loadLocations = async (enterpriseId?: string, force = false) => {
         const entId = enterpriseId || appStore.getEnterpriseId()
         if (!entId) {
             locations.value = []
+            return
+        }
+
+        if (!force && menuLoaded.value && menuGroups.value.length > 0) {
+            locations.value = buildLocationsFromGroups(menuGroups.value)
             return
         }
 
@@ -61,13 +81,26 @@ export const useMenuStore = defineStore('menu', () => {
         }
     }
 
-    const loadTree = async (enterpriseId?: string) => {
+    const loadTree = async (enterpriseId?: string, force = false) => {
         const entId = enterpriseId || appStore.getEnterpriseId()
+        if (!force && menuLoaded.value && menuGroups.value.length > 0) {
+            tree.value = menuGroups.value
+            return
+        }
+
         try {
             const data: any = await $fetch('/api/menu', {
-                query: { enterpriseId: entId || undefined }
+                query: {
+                    enterpriseId: entId || undefined,
+                    force: force ? 'true' : undefined
+                }
             })
             tree.value = data.groups || []
+            if (entId) {
+                menuGroups.value = tree.value
+                locations.value = buildLocationsFromGroups(tree.value)
+                menuLoaded.value = true
+            }
         } catch (e) {
             console.error('[MenuStore] Ошибка загрузки дерева меню:', e)
             tree.value = []
@@ -103,6 +136,11 @@ export const useMenuStore = defineStore('menu', () => {
         menuLoaded.value = false
     }
 
+    const syncMenu = async (force = true) => {
+        menuLoaded.value = false
+        await loadMenu(appStore.currentMemberRole || 'Администратор', force)
+    }
+
     return {
         menuGroups,
         menuLoaded,
@@ -115,6 +153,7 @@ export const useMenuStore = defineStore('menu', () => {
         loadLocations,
         loadTree,
         addModuleToMenu,
+        syncMenu,
         invalidate
     }
 })

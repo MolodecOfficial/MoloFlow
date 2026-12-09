@@ -229,6 +229,11 @@ export const useAppStore = defineStore('app', () => {
             return force ? inflight.then(() => refreshAccess(false)) : inflight
         }
 
+        // Кэширование успешного обновления на клиенте (10 секунд): не дублируем сетевые запросы
+        if (!force && lastSyncAt.value && (Date.now() - lastSyncAt.value < 10000)) {
+            return Promise.resolve('ok')
+        }
+
         inflight = (async (): Promise<AccessRefreshResult> => {
             const id = getEnterpriseId()
             if (!id) {
@@ -239,7 +244,7 @@ export const useAppStore = defineStore('app', () => {
             try {
                 const res = await $fetch<AccessResponse>(`/api/enterprises/${id}/me`, {
                     headers: buildAuthHeaders(currentUser.value?._id),
-                    timeout: 6000,
+                    timeout: 15000,
                     cache: 'no-store'
                 })
                 applyServerAccess(res)

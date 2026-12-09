@@ -54,7 +54,7 @@ export default defineEventHandler(async (event) => {
 
         const { DirectoryDefinition } = tenantModels(enterpriseId)
 
-        const existing = await DirectoryDefinition.findOne({ slug }).lean()
+        const existing: any = await DirectoryDefinition.findOne({ slug }).lean()
 
         const def = await DirectoryDefinition.findOneAndUpdate(
             { slug },

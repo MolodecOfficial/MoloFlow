@@ -7,6 +7,7 @@ import { loadModule } from '~~/server/utils/modules/moduleLookup'
 import { issueModuleToken } from '~~/server/utils/moloDb/access'
 import { PY_CLIENT_SOURCE } from '~~/server/utils/moloDb/pythonClient'
 import { buildVendorZipBase64 } from '~~/server/utils/python/pythonVendorBundler'
+import { extractModuleEnv } from '~~/server/utils/modules/moduleEnv'
 
 export interface CloudModuleBundle {
     moduleId: string
@@ -18,6 +19,8 @@ export interface CloudModuleBundle {
     files: Array<{ name: string; path: string; format: string; code: string }>
     dependencies: Record<string, string>
     vendorZipBase64?: string
+    pyodidePackages?: string[]
+    resolvedDependencies?: Record<string, string>
     moloApiUrl?: string
     moloDbToken?: string
     syncedAt: string
@@ -87,8 +90,12 @@ if __name__ == "__main__":
 `
 
 function normalizeFileName(raw: string, format = 'py'): string {
-    let p = String(raw || 'main.py').trim().replace(/\\/g, '/').replace(/^\.?\/+/, '')
-    if (!/\.[a-z0-9]+$/i.test(p)) p += `.${format || 'py'}`
+    const p = String(raw || 'main.py').trim().replace(/\\/g, '/').replace(/^\.?\/+/, '')
+    const base = (p.split('/').pop() || p).toLowerCase()
+    if (format === 'env' || base === '.env' || base.startsWith('.env.') || base.endsWith('.env')) {
+        return p
+    }
+    if (!/\.[a-z0-9]+$/i.test(p)) return `${p}.${format || 'py'}`
     return p
 }
 
@@ -139,11 +146,17 @@ export async function buildPythonBundleFromMoloDb(
     const apiBase = (process.env.MOLO_API_URL || `http://127.0.0.1:${process.env.NITRO_PORT || process.env.PORT || '3000'}`).replace(/\/+$/, '')
 
     let vendorZipBase64: string | undefined = undefined
+    let pyodidePackages: string[] = []
+    let resolvedDependencies: Record<string, string> = {}
+
     if (Object.keys(depsObj).length > 0) {
         try {
-            vendorZipBase64 = await buildVendorZipBase64(depsObj)
-        } catch (e) {
-            console.warn('[buildPythonBundleFromMoloDb] Не удалось собрать vendorZipBase64:', e)
+            const vendor = await buildVendorZipBase64(depsObj)
+            vendorZipBase64 = vendor.vendorZipBase64 || undefined
+            pyodidePackages = vendor.pyodidePackages
+            resolvedDependencies = vendor.resolvedDependencies
+        } catch (err) {
+            console.warn('[buildPythonBundleFromMoloDb] Не удалось собрать vendor bundle:', err)
         }
     }
 
@@ -157,9 +170,11 @@ export async function buildPythonBundleFromMoloDb(
         files,
         dependencies: depsObj,
         vendorZipBase64,
+        pyodidePackages,
+        resolvedDependencies,
         moloApiUrl: apiBase,
         moloDbToken: dbToken,
-        syncedAt: new Date().toISOString()
+        syncedAt: new Date().toISOString(),
     }
 }
 
@@ -186,10 +201,12 @@ export async function executePythonInSandbox(params: {
         const logs: string[] = []
         let stdoutBuf = ''
 
+        const moduleEnv = extractModuleEnv(mod.files)
         const child = spawn(pyBin, ['-u', path.join(workDir, '_molo_runner.py')], {
             cwd: workDir,
             env: {
                 ...process.env,
+                ...moduleEnv,
                 PYTHONIOENCODING: 'utf-8',
                 PYTHONUNBUFFERED: '1',
                 MOLO_API_URL: apiBase,

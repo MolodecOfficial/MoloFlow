@@ -3,6 +3,7 @@ import { useLogger } from '~~/app/composables/useLogger'
 import { useNotifications } from '~~/app/composables/useNotifications'
 import { useWindowManager } from '~~/app/composables/window/useWindowManager'
 import { useAppStore } from '~~/stores/appStore'
+import { useDirectoryStore } from '~~/stores/directoryStore'
 import { useModulesStore } from '~~/stores/modulesStore'
 import { useMoloDb, useMoloDbAdmin } from '~~/app/composables/useMoloDb'
 
@@ -12,6 +13,7 @@ export default defineNuxtPlugin(() => {
         useNotifications,
         useWindowManager,
         useAppStore,
+        useDirectoryStore,
         useMoloDb,
         useMoloDbAdmin,
         useModulesStore

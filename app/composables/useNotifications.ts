@@ -1,7 +1,7 @@
 import { ref } from 'vue'
 
 // Типы уведомлений (только 3 типа)
-export const noticeTypes = ['info', 'warning', 'error'] as const
+export const noticeTypes = ['success', 'info', 'warning', 'error'] as const
 export type NoticeType = typeof noticeTypes[number]
 
 export interface NoticeEntry {
@@ -67,6 +67,7 @@ export function useNotifications(source?: string) {
 
 function getDefaultTitle(type: NoticeType): string {
     switch (type) {
+        case 'success': return 'Успешное выполнение'
         case 'info': return 'Информация о выполнении'
         case 'warning': return 'Предупреждение'
         case 'error': return 'Ошибка'

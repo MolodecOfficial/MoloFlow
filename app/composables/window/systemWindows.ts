@@ -29,8 +29,8 @@ export const SYSTEM_WINDOWS: Record<string, SystemWindowDefinition> = {
         size: { width: 900, height: 650 },
         requiredPermission: PERMISSIONS.CONTROL_PANEL,
     },
-    'configurator': {
-        component: () => import('~/layouts/company/enterprise/Configurator.vue'),
+    'access': {
+        component: () => import('~/layouts/company/enterprise/Access.vue'),
         title: 'Конфигуратор',
         size: { width: 900, height: 650 },
         requiredPermission: PERMISSIONS.ACCESS_MANAGE,
@@ -48,16 +48,22 @@ export const SYSTEM_WINDOWS: Record<string, SystemWindowDefinition> = {
         requiredPermission: PERMISSIONS.DIRECTORY_VIEW,
     },
     'browser': {
-        component: () => import('~/layouts/modules/Browser.vue'),
+        component: () => import('~/layouts/configurator/Browser.vue'),
         title: 'Модули',
         size: { width: 1000, height: 650 },
         requiredPermission: PERMISSIONS.MODULES_BROWSE,
     },
-    'creature': {
-        component: () => import('~/layouts/modules/Creature.vue'),
+    'modules': {
+        component: () => import('~/layouts/configurator/Modules.vue'),
         title: 'Создание модуля',
         size: { width: 1200, height: 750 },
         requiredPermission: PERMISSIONS.MODULES_DEV,
+    },
+    'plugins': {
+        component: () => import('~/layouts/configurator/Plugins.vue'),
+        title: 'Создание плагина',
+        size: { width: 1240, height: 780, minWidth: 850, minHeight: 550 },
+        requiredPermission: PERMISSIONS.MODULES_DEV
     },
 
     'molodb': {
@@ -66,7 +72,6 @@ export const SYSTEM_WINDOWS: Record<string, SystemWindowDefinition> = {
         size: { width: 1280, height: 780, minWidth: 800, minHeight: 550 },
         requiredPermission: PERMISSIONS.MODULES_DEV // или ACCESS_MANAGE
     },
-
 
     'terms-of-use': {
         component: () => import('~/layouts/company/TermsOfUse.vue'),

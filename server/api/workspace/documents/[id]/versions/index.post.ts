@@ -15,7 +15,7 @@ export default defineEventHandler(async (event) => {
     if (!doc) throw httpError(404, 'Документ не найден')
 
     const comment = typeof body.comment === 'string' && body.comment.trim() ? body.comment.trim() : 'Ручное сохранение'
-    const version = await createSnapshot({ _id: doc._id, enterpriseId, content: doc.content }, comment)
+    const version = await createSnapshot({ _id: doc._id, enterpriseId, content: doc.content }, comment, body._id ?? body.id)
 
     setResponseStatus(event, 201)
     return serializeVersion(version)

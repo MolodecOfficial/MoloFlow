@@ -1,38 +1,34 @@
-import { Plugin } from '~~/server/models/plugin.model'
+// server/api/enterprises/[id]/plugins/plugins.get.ts
+// Возвращает файлы активных плагинов для модуля/окна из БД предприятия.
+import { defineEventHandler, getRouterParam, getQuery, createError } from 'h3'
+import { tenantModels } from '~~/server/utils/tenant/tenantDb'
 
-// Отдельный лёгкий эндпоинт под горячий путь: DynamicModuleLoader вызывает
-// его при каждой загрузке модуля, чтобы получить файлы всех активных
-// и включённых плагинов, привязанных к этому модулю по fileName, и
-// передать их в additionalFiles (там они просто примешиваются к files
-// модуля перед компиляцией — см. DynamicModuleLoader.vue).
-//
-// Отдаём сразу плоский массив файлов (а не список плагинов с вложенными
-// files), чтобы на клиенте не пришлось ничего разворачивать — это прямой
-// вход в additionalFiles.
 export default defineEventHandler(async (event) => {
-    const enterpriseId = getRouterParam(event, 'enterpriseId')
-    const fileName = getRouterParam(event, 'fileName')
+    const enterpriseId = getRouterParam(event, 'id') || getRouterParam(event, 'enterpriseId')
+    const fileName = getRouterParam(event, 'fileName') || (getQuery(event).fileName as string)
 
     if (!enterpriseId || !fileName) {
         throw createError({ statusCode: 400, message: 'ID предприятия или fileName модуля не указан' })
     }
 
+    const { Plugin } = tenantModels(enterpriseId)
+
     const plugins = await Plugin.find({
-        enterpriseId,
-        targetFileName: fileName,
-        isActive: true,
-        isEnabled: true
+        $or: [
+            { targetFileName: fileName },
+            { targetWindow: fileName },
+            { name: fileName }
+        ],
+        isActive: { $ne: false },
+        isEnabled: { $ne: false }
     })
-        .select('name fileName files')
+        .select('name fileName files targetFileName targetWindow')
         .lean()
 
     const files = plugins.flatMap((plugin: any) =>
         (plugin.files || []).map((file: any) => ({
             ...file,
-            // Префиксуем путь именем плагина, чтобы файлы разных плагинов
-            // (и файлы самого модуля) не конфликтовали друг с другом при
-            // одинаковых относительных путях внутри additionalFiles.
-            path: `plugins/${plugin.fileName}/${file.path}`,
+            path: `plugins/${plugin.fileName || plugin.name}/${file.path || file.name}`,
             pluginId: plugin._id,
             pluginName: plugin.name
         }))

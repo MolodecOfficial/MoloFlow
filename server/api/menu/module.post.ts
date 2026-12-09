@@ -1,10 +1,13 @@
+// server/api/menu/module.post.ts
+// Привязка динамического модуля к меню предприятия.
+// Изменения сохраняются исключительно в базе данных предприятия (molo_ent_<id>, коллекция menus).
 import { defineEventHandler, readBody, createError } from 'h3'
 import { Types } from 'mongoose'
-import { Menu } from '~~/server/models/menu.model'
+import { tenantModels } from '~~/server/utils/tenant/tenantDb'
 import { checkEnterpriseAccess } from '~~/server/utils/auth/enterpriseAuth'
 
 export default defineEventHandler(async (event) => {
-    const body = await readBody(event)
+    const body = (await readBody(event)) || {}
     const { enterpriseId, groupId, parentId, module } = body
 
     if (!enterpriseId || !groupId || !module) {
@@ -13,12 +16,14 @@ export default defineEventHandler(async (event) => {
 
     await checkEnterpriseAccess(event, enterpriseId, ['Администратор', 'Управляющий'])
 
+    const { Menu } = tenantModels(enterpriseId)
+
     // Поиск группы по ObjectId либо по строковому id (placeName)
     const groupQuery: any = Types.ObjectId.isValid(groupId)
-        ? { $or: [{ _id: new Types.ObjectId(groupId) }, { id: String(groupId) }] }
-        : { id: String(groupId) }
+        ? { $or: [{ _id: new Types.ObjectId(groupId) }, { id: String(groupId) }, { placeName: String(groupId) }] }
+        : { $or: [{ id: String(groupId) }, { placeName: String(groupId) }] }
 
-    const group = await Menu.findOne(groupQuery)
+    const group: any = await Menu.findOne(groupQuery)
     if (!group) {
         throw createError({ statusCode: 404, statusMessage: `Группа меню "${groupId}" не найдена` })
     }
@@ -29,16 +34,18 @@ export default defineEventHandler(async (event) => {
         title: module.name,
         format: module.format || 'vue',
         isModule: true,
-        moduleId: module._id,
+        moduleId: String(module._id),
         isActive: true,
         requiredRole: module.requiredRole || [],
         items: []
     }
 
+    const items = group.items || []
+
     if (parentId) {
-        const insertIntoChildren = (items: any[]): boolean => {
-            for (const item of items) {
-                if (String(item.id) === String(parentId) || String(item._id) === String(parentId)) {
+        const insertIntoChildren = (list: any[]): boolean => {
+            for (const item of list) {
+                if (String(item.id) === String(parentId) || String(item._id) === String(parentId) || item.placeName === String(parentId)) {
                     item.items = item.items || []
                     item.items.push(newMenuItem)
                     return true
@@ -50,18 +57,18 @@ export default defineEventHandler(async (event) => {
             return false
         }
 
-        const inserted = insertIntoChildren(group.items || [])
+        const inserted = insertIntoChildren(items)
         if (!inserted) {
-            group.items = group.items || []
-            group.items.push(newMenuItem)
+            items.push(newMenuItem)
         }
     } else {
-        group.items = group.items || []
-        group.items.push(newMenuItem)
+        items.push(newMenuItem)
     }
 
-    group.markModified('items')
-    await group.save()
+    await Menu.updateOne(
+        { _id: group._id },
+        { $set: { items, updatedAt: new Date() } }
+    )
 
     return { success: true, item: newMenuItem }
 })

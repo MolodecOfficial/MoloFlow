@@ -32,12 +32,14 @@ defineProps<{
 
       <div class="torg-header-codes">
         <table class="codes-table">
-          <tr><td>Форма по ОКУД</td><td class="bold">0330212</td></tr>
-          <tr><td>по ОКПО (поставщик)</td><td>{{ doc.supplier.okpo }}</td></tr>
-          <tr><td>по ОКПО (плательщик)</td><td>{{ doc.payer.okpo }}</td></tr>
-          <tr><td>Вид деятельности по ОКДП</td><td></td></tr>
-          <tr><td>Транспортная накладная</td><td></td></tr>
-          <tr><td>Вид операции</td><td></td></tr>
+          <tbody>
+            <tr><td>Форма по ОКУД</td><td class="bold">0330212</td></tr>
+            <tr><td>по ОКПО (поставщик)</td><td>{{ doc.supplier.okpo }}</td></tr>
+            <tr><td>по ОКПО (плательщик)</td><td>{{ doc.payer.okpo }}</td></tr>
+            <tr><td>Вид деятельности по ОКДП</td><td></td></tr>
+            <tr><td>Транспортная накладная</td><td></td></tr>
+            <tr><td>Вид операции</td><td></td></tr>
+          </tbody>
         </table>
       </div>
     </div>

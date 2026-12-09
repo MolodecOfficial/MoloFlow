@@ -1,5 +1,8 @@
-// server/utils/defaultMenuSeed.ts
-import { Menu } from '~~/server/models/menu.model'
+// server/utils/seeds/defaultMenuSeed.ts
+// Меню инициализируется и хранится строго внутри базы предприятия (molo_ent_<id>, коллекция menus).
+import { getTenantConnection } from '~~/server/utils/tenant/tenantDb'
+
+const syncedMenuTenants = new Set<string>()
 
 export const DEFAULT_MENU_TREE = [
     {
@@ -121,23 +124,31 @@ export const DEFAULT_MENU_TREE = [
         ]
     },
     {
-        id: 'modules',
-        placeName: 'modules',
-        title: 'Модули',
+        id: 'configurator',
+        placeName: 'configurator',
+        title: 'Конфигуратор MoloFlow',
         order: 4,
         requiredRole: ['Управляющий', 'Администратор'],
         isActive: true,
         type: 'module',
         items: [
             {
-                id: 'creature',
-                placeName: 'creature',
+                id: 'modules',
+                placeName: 'modules',
                 title: 'Создание модуля',
                 type: 'item',
                 requiredRole: ['Управляющий', 'Администратор'],
                 isActive: true,
                 componentName: 'Creature',
-                componentPath: 'modules/creature'
+            },
+            {
+                id: 'plugins',
+                placeName: 'plugins',
+                title: 'Создание плагина',
+                type: 'item',
+                requiredRole: ['Управляющий', 'Администратор'],
+                isActive: true,
+                componentName: 'Plugins',
             },
             {
                 id: 'browser',
@@ -147,7 +158,6 @@ export const DEFAULT_MENU_TREE = [
                 requiredRole: ['Управляющий', 'Администратор'],
                 isActive: true,
                 componentName: 'Browser',
-                componentPath: 'modules/browser'
             },
             {
                 id: 'preview',
@@ -157,19 +167,107 @@ export const DEFAULT_MENU_TREE = [
                 requiredRole: ['Управляющий', 'Администратор'],
                 isActive: false,
                 componentName: 'Preview',
-                componentPath: 'modules/preview'
             }
         ]
-    }
+    },
 ]
 
-export async function seedDefaultMenu() {
-    const count = await Menu.countDocuments()
-    if (count > 0) return false
+export async function syncTenantMenu(enterpriseId: string, force = false) {
+    if (!force && syncedMenuTenants.has(enterpriseId)) return
+    try {
+        const conn = getTenantConnection(enterpriseId)
+        const col = conn.db?.collection('menus')
+        if (!col) return
 
-    for (const group of DEFAULT_MENU_TREE) {
-        const newGroup = new Menu(group)
-        await newGroup.save()
+        const allDocs = await col.find({}).toArray()
+        const seenTenantKeys = new Set<string>()
+        const tenantDuplicateIds: any[] = []
+        for (const doc of allDocs) {
+            const key = String(doc.id || doc.placeName || '')
+            if (key) {
+                if (seenTenantKeys.has(key)) {
+                    tenantDuplicateIds.push(doc._id)
+                } else {
+                    seenTenantKeys.add(key)
+                }
+            }
+        }
+        if (tenantDuplicateIds.length > 0) {
+            await col.deleteMany({ _id: { $in: tenantDuplicateIds } })
+        }
+
+        const count = await col.countDocuments()
+        if (count === 0) {
+            const now = new Date()
+            const docs = DEFAULT_MENU_TREE.map((g) => ({
+                ...g,
+                enterpriseId,
+                createdAt: now,
+                updatedAt: now
+            }))
+            await col.insertMany(docs)
+            syncedMenuTenants.add(enterpriseId)
+            return
+        }
+
+        for (const defGroup of DEFAULT_MENU_TREE) {
+            const existing = await col.findOne({
+                $or: [{ id: defGroup.id }, { placeName: defGroup.placeName }]
+            })
+
+            if (!existing) {
+                await col.insertOne({
+                    ...defGroup,
+                    enterpriseId,
+                    createdAt: new Date(),
+                    updatedAt: new Date()
+                })
+            } else {
+                let modified = false
+                const existingItems = existing.items || []
+
+                for (const defItem of (defGroup.items || [])) {
+                    const found = existingItems.some(
+                        (it: any) => it.id === defItem.id || it.placeName === defItem.placeName
+                    )
+                    if (!found) {
+                        existingItems.push(defItem)
+                        modified = true
+                    }
+                }
+
+                const updateDoc: any = { $set: { updatedAt: new Date() } }
+                if (modified) {
+                    updateDoc.$set.items = existingItems
+                }
+                if (force) {
+                    updateDoc.$set.title = defGroup.title
+                    updateDoc.$set.order = defGroup.order
+                    updateDoc.$set.isActive = defGroup.isActive
+                    updateDoc.$set.type = defGroup.type
+                }
+
+                if (modified || force) {
+                    await col.updateOne({ _id: existing._id }, updateDoc)
+                }
+            }
+        }
+        syncedMenuTenants.add(enterpriseId)
+    } catch (err: any) {
+        console.error('[syncTenantMenu] Ошибка синхронизации меню предприятия:', err?.message || err)
+    }
+}
+
+export async function syncDefaultMenu(enterpriseId?: string, force = false) {
+    if (enterpriseId) {
+        await syncTenantMenu(enterpriseId, force)
+    }
+    return true
+}
+
+export async function seedDefaultMenu(enterpriseId?: string) {
+    if (enterpriseId) {
+        return syncTenantMenu(enterpriseId, false)
     }
     return true
 }

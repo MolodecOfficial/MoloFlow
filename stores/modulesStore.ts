@@ -9,7 +9,7 @@ export interface BrowserModule {
     name: string
     fileName?: string
     description?: string
-    format: 'vue' | 'js' | 'ts'
+    format: 'vue' | 'js' | 'ts' | 'py'
     previewImage?: string
     tags: string[]
     stats?: { downloads: number }
@@ -39,7 +39,7 @@ export const useModulesStore = defineStore('modules', () => {
         name: '',
         fileName: '',
         description: '',
-        format: 'vue' as 'vue' | 'js' | 'ts',
+        format: 'vue' as 'vue' | 'js' | 'ts' | 'py',
         code: '',
         isPublic: false,
         tags: [] as string[],
@@ -56,12 +56,40 @@ export const useModulesStore = defineStore('modules', () => {
     const clientFiles = computed(() => moduleFiles.value.filter(f => !f.isServerFile))
     const serverFiles = computed(() => moduleFiles.value.filter(f => f.isServerFile))
 
-    // Единственное объявление: заголовки авторизации (токен + x-user-id)
     const getAuthHeaders = (): Record<string, string> => {
         return buildAuthHeaders(appStore.currentUser?._id)
     }
 
-    const loadEnterpriseModules = async (enterpriseId: string, force = false) => {
+    const upsertEnterpriseModule = (mod: any) => {
+        if (!mod?._id) return
+        const id = String(mod._id)
+        const summary = {
+            _id: id,
+            moduleId: id,
+            name: mod.name,
+            fileName: mod.fileName,
+            format: mod.format,
+            description: mod.description || '',
+            isPublic: mod.isPublic === true,
+            isActive: mod.isActive !== false,
+            tags: mod.tags || [],
+            version: mod.version || 1,
+            updatedAt: mod.updatedAt || new Date().toISOString()
+        }
+        const idx = enterpriseModules.value.findIndex((m: any) => String(m._id) === id)
+        if (idx >= 0) {
+            enterpriseModules.value.splice(idx, 1, { ...enterpriseModules.value[idx], ...summary })
+        } else {
+            enterpriseModules.value = [...enterpriseModules.value, summary]
+        }
+        enterpriseModulesLoaded.value = true
+    }
+
+    const loadEnterpriseModules = async (
+        enterpriseId: string,
+        force = false,
+        opts: { prefetch?: boolean } = {}
+    ) => {
         if (!enterpriseId) {
             enterpriseModules.value = []
             enterpriseModulesLoaded.value = false
@@ -78,7 +106,7 @@ export const useModulesStore = defineStore('modules', () => {
             enterpriseModules.value = res.modules || []
             enterpriseModulesLoaded.value = true
 
-            if (import.meta.client && enterpriseModules.value.length > 0) {
+            if (opts.prefetch !== false && import.meta.client && enterpriseModules.value.length > 0) {
                 const { prefetchModules } = useModulePrefetch()
                 void prefetchModules(enterpriseModules.value, enterpriseId)
             }
@@ -154,7 +182,6 @@ export const useModulesStore = defineStore('modules', () => {
         selectedModuleId.value = null
     }
 
-    // ── Удаление модуля ──
     const deleteModule = async (enterpriseId: string, moduleId: string) => {
         if (!enterpriseId || !moduleId) return
 
@@ -167,7 +194,7 @@ export const useModulesStore = defineStore('modules', () => {
             headers: buildAuthHeaders(currentUserId)
         })
 
-        await loadEnterpriseModules(enterpriseId, true)
+        await loadEnterpriseModules(enterpriseId, true, { prefetch: false })
 
         if (selectedModuleId.value === moduleId) {
             resetForm()
@@ -193,6 +220,7 @@ export const useModulesStore = defineStore('modules', () => {
         isEditing,
         clientFiles,
         serverFiles,
+        upsertEnterpriseModule,
         loadEnterpriseModules,
         fetchBrowserModules,
         importBrowserModule,

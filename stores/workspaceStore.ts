@@ -1,6 +1,10 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef, computed } from 'vue'
 import { useAppStore } from './appStore'
+import { entPk, getOfflineDb } from '~/utils/offline/offlineDb'
+import { toPlain } from '~/utils/offline/offlineDetector'
+import { enqueueOfflineOp } from '~/utils/offline/outboxManager'
+import { flushOutboxKeepalive, refreshOutboxState } from '~/utils/offline/syncEngine'
 
 export type DocType = 'excel' | 'word' | 'pdf' | 'primary' | 'image'
 export type DocData = Record<string, any> | string
@@ -52,11 +56,22 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     // ── Очередь фонового автосохранения ──
     const dirty = new Set<string>()
     const inflight = new Map<string, Promise<void>>()
-    const saveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+    const saveState = ref<'idle' | 'saving' | 'saved' | 'offline-saved' | 'error'>('idle')
     const lastSavedAt = ref<number | null>(null)
     // Последняя ошибка сохранения или загрузки. Интерфейс показывает её пользователю.
     const lastError = ref<string | null>(null)
     let persistTimer: ReturnType<typeof setTimeout> | null = null
+    let localDraftTimer: ReturnType<typeof setTimeout> | null = null
+    let lastSaveWasOffline = false
+
+    if (import.meta.client && typeof window !== 'undefined') {
+        window.addEventListener('moloflow:offline-synced', () => {
+            if (saveState.value === 'offline-saved' && dirty.size === 0) {
+                saveState.value = 'saved'
+                lastSavedAt.value = Date.now()
+            }
+        })
+    }
 
     const activeDocument = computed(() => documents.value.find(d => d.id === activeId.value))
     const openDocuments = computed(() =>
@@ -135,11 +150,17 @@ export const useWorkspaceStore = defineStore('workspace', () => {
                     if (!doc || doc.loadState !== 'loaded') break
 
                     try {
-                        await $fetch(`/api/workspace/documents/${docId}`, {
+                        const res: any = await $fetch(`/api/workspace/documents/${docId}`, {
                             method: 'PATCH',
                             query: { enterpriseId },
                             body: { data: doc.data }
                         })
+                        if (res?._offlineQueued) {
+                            lastSaveWasOffline = true
+                        } else {
+                            lastSaveWasOffline = false
+                        }
+                        lastError.value = null
                     } catch (e: any) {
                         if (e?.statusCode === 404) {
                             // Документа на сервере уже нет: убираем его из интерфейса, чтобы не было «призрака»
@@ -184,7 +205,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
             return false
         }
 
-        saveState.value = dirty.size ? 'saving' : 'saved'
+        saveState.value = dirty.size ? 'saving' : (lastSaveWasOffline ? 'offline-saved' : 'saved')
         if (!dirty.size) {
             lastSavedAt.value = Date.now()
         }
@@ -198,7 +219,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
             try {
                 await runSave(docId)
                 if (!dirty.size) {
-                    saveState.value = 'saved'
+                    saveState.value = lastSaveWasOffline ? 'offline-saved' : 'saved'
                     lastSavedAt.value = Date.now()
                 }
             } catch {
@@ -207,7 +228,41 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         }
     }
 
+    const persistDraftsToIndexedDb = async () => {
+        const enterpriseId = getEntId()
+        if (!enterpriseId || !dirty.size) return
+        const db = getOfflineDb()
+        for (const docId of dirty) {
+            const doc = documents.value.find(d => d.id === docId)
+            if (!doc || doc.loadState !== 'loaded') continue
+            try {
+                const plainData = toPlain(doc.data)
+                await db.workspaceDocuments.put({
+                    pk: entPk(enterpriseId, docId),
+                    enterpriseId,
+                    id: docId,
+                    folderId: doc.folderId,
+                    name: doc.name,
+                    type: doc.type,
+                    size: typeof plainData === 'string' ? plainData.length : JSON.stringify(plainData ?? {}).length,
+                    data: plainData,
+                    hasContent: true,
+                    createdAt: doc.createdAt,
+                    updatedAt: doc.updatedAt
+                })
+            } catch {
+                // ignore IndexedDB draft write errors
+            }
+        }
+    }
+
     const schedulePersist = (delay = 700) => {
+        if (localDraftTimer) clearTimeout(localDraftTimer)
+        localDraftTimer = setTimeout(() => {
+            localDraftTimer = null
+            void persistDraftsToIndexedDb()
+        }, 150)
+
         if (persistTimer) clearTimeout(persistTimer)
         persistTimer = setTimeout(() => {
             persistTimer = null
@@ -220,19 +275,34 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         const enterpriseId = getEntId()
         if (!enterpriseId || !dirty.size) return
 
+        void persistDraftsToIndexedDb()
+
         for (const docId of dirty) {
             const doc = documents.value.find(d => d.id === docId)
             if (!doc || doc.loadState !== 'loaded') continue
 
+            const plainData = toPlain(doc.data)
+            void enqueueOfflineOp({
+                enterpriseId,
+                kind: 'workspace:doc:patch',
+                targetId: docId,
+                body: { data: plainData },
+                label: `Сохранение документа «${doc.name}»`
+            }).then(() => refreshOutboxState(enterpriseId))
+
             try {
-                void fetch(`/api/workspace/documents/${docId}?enterpriseId=${encodeURIComponent(enterpriseId)}`, {
-                    method: 'PATCH',
-                    keepalive: true,
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ data: doc.data })
-                }).catch(() => {})
+                if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+                    void fetch(`/api/workspace/documents/${docId}?enterpriseId=${encodeURIComponent(enterpriseId)}`, {
+                        method: 'PATCH',
+                        keepalive: true,
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ data: plainData })
+                    }).catch(() => {})
+                }
             } catch {}
         }
+
+        flushOutboxKeepalive(enterpriseId)
     }
 
     // ── Управление вкладками ──

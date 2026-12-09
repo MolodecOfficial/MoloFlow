@@ -260,39 +260,39 @@ watch(() => props.modelValue, (open) => {
           </div>
 
           <!-- Пресеты -->
-          <div class="row presets">
-            <span class="preset-label">Пресет:</span>
-            <button
+          <div class="btn-group">
+            <UIMoloButton
                 type="button"
-                class="preset-badge"
-                :class="{ active: form.authType === 'yookassa' }"
+                class="small"
+                :class="{ confirm: form.authType === 'yookassa' }"
                 @click="applyYooKassaPreset"
             >
               ЮKassa (Платежи)
-            </button>
-            <button
+            </UIMoloButton>
+            <UIMoloButton
                 type="button"
-                class="preset-badge"
-                :class="{ active: form.authType === 'none' }"
+                class="small"
+                :class="{ confirm: form.authType === 'none' }"
                 @click="setCustomApi"
             >
               Кастомный API
-            </button>
+            </UIMoloButton>
           </div>
+          <hr>
 
           <!-- Настройка авторизации ЮKassa -->
           <template v-if="form.authType === 'yookassa'">
             <div class="sub-title">Авторизация ЮKassa (Basic Auth)</div>
             <div class="row auth-box">
-              <input
+              <UIMoloInput
                   v-model="form.authLogin"
-                  class="field login-field"
+                  class="small"
                   type="text"
                   placeholder="Shop ID (например, 123456)"
               />
-              <input
+              <UIMoloInput
                   v-model="form.authPassword"
-                  class="field grow mono"
+                  class="small"
                   type="password"
                   placeholder="Секретный ключ (live_TYvQ... или test_...)"
               />
@@ -339,26 +339,26 @@ watch(() => props.modelValue, (open) => {
             <textarea v-model="form.body" class="field mono" rows="3" placeholder='{"filter": {"status": "active"}}'/>
           </template>
 
-          <div class="row options">
             <label class="inline">
               Макс. строк
               <input v-model.number="form.maxRows" class="field num" type="number" min="1" :max="HARD_MAX_ROWS" :placeholder="String(DEFAULT_MAX_ROWS)">
             </label>
-            <label class="check">
-              <input v-model="form.saveHeaders" type="checkbox" />
-              Сохранять секретные ключи в файле
-            </label>
+          <div class="options">
+          <UIMoloToggle
+              tLabel="Сохранять секретные ключи в файле"
+              v-model="form.saveHeaders"
+              />
             <template v-if="!isEditing">
               <label class="radio"><input v-model="target" type="radio" value="new"> Новый лист</label>
               <label class="radio"><input v-model="target" type="radio" value="active"> Текущий лист</label>
             </template>
             <span v-else class="hint">Данные обновятся на листе «{{ form.sheetName }}»</span>
           </div>
-
+          <hr>
           <div class="row">
-            <button type="button" class="check-btn" :disabled="loading" @click="check">
+            <UIMoloButton type="button" class="confirm small" :disabled="loading" @click="check">
               {{ loading ? 'Запрос…' : 'Проверить запрос' }}
-            </button>
+            </UIMoloButton>
             <span v-if="matrix && !error" class="hint ok">
               Найдено: {{ matrix.totalRows }} строк, {{ matrix.headers.length }} колонок
               <template v-if="matrix.path"> · путь: <code>{{ matrix.path }}</code></template>
@@ -416,32 +416,18 @@ watch(() => props.modelValue, (open) => {
 .row.presets { gap: 10px; margin-bottom: 2px; }
 .row.options { flex-wrap: wrap; gap: 14px; margin-top: 4px; }
 
-.preset-label { color: #8c8c9e; font-size: 12px; }
-.preset-badge {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid var(--half_opacity_border, rgba(255, 255, 255, 0.12));
-  color: #ccc;
-  padding: 4px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 12px;
-  transition: all 0.2s ease;
+.options {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  width: 100%;
 }
-.preset-badge:hover { color: #fff; border-color: #6496ff; }
-.preset-badge.active {
-  background: rgba(100, 150, 255, 0.2);
-  border-color: #6496ff;
-  color: #fff;
-  font-weight: 500;
-}
-
 .auth-box {
   background: rgba(100, 150, 255, 0.06);
   border: 1px dashed rgba(100, 150, 255, 0.3);
   padding: 8px;
   border-radius: 6px;
 }
-.login-field { width: 200px; }
 
 .field {
   background: rgba(255, 255, 255, 0.04);

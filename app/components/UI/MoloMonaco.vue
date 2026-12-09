@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, nextTick, shallowRef } from 'vue'
-import { initMonaco, buildEditorFiles, getMonacoLanguage } from '~~/app/composables/monaco/index'
+import { initMonaco } from '~~/app/composables/monaco/index'
 import type { FileNode } from '~~/app/composables/monaco/filesystem'
 import type { InsertPayload } from '../monaco/Menu.vue'
 
-// Пропсы
 const props = defineProps<{
   initialCode?: string
   language?: string
+  activePath?: string
   files?: FileNode[]
   moduleId?: string | null
   enterpriseId?: string
@@ -18,19 +18,79 @@ const emit = defineEmits<{
   (e: 'update:code', code: string): void
 }>()
 
-// Состояние редактора
 const editorContainer = ref<HTMLElement | null>(null)
 let editorInstance: any = null
 let monacoInstance: any = null
 let monacoCtx: any = null
+let isSyncingModel = false
+let filesSyncTimer: ReturnType<typeof setTimeout> | null = null
 
-// Состояние меню
 const isMenuOpen = ref(false)
 const menuPosition = ref({ x: 0, y: 0 })
 const menuFiles = shallowRef<FileNode[]>([])
+const isToolbarVisible = ref(true)
 
-// Инициализация
+function toggleToolbar() {
+  isToolbarVisible.value = !isToolbarVisible.value
+  try {
+    localStorage.setItem('molo_monaco_toolbar_visible', String(isToolbarVisible.value))
+  } catch {}
+  nextTick(() => {
+    editorInstance?.layout()
+  })
+}
+
+function getOrCreateModel(path: string, code: string, language: string) {
+  if (!monacoInstance) return null
+  const clean = path.replace(/^\/+/, '').replace(/\\/g, '/')
+  const uri = monacoInstance.Uri.parse(`file:///${clean}`)
+  let model = monacoInstance.editor.getModel(uri)
+  if (!model) {
+    model = monacoInstance.editor.createModel(code, language, uri)
+  } else {
+    if (model.getLanguageId() !== language) {
+      monacoInstance.editor.setModelLanguage(model, language)
+    }
+    if (model.getValue() !== code) {
+      model.setValue(code)
+    }
+  }
+  return model
+}
+
+function applyActiveDocument(code: string, language: string, activePath?: string) {
+  if (!editorInstance || !monacoInstance) return
+  isSyncingModel = true
+  try {
+    if (activePath) {
+      const targetModel = getOrCreateModel(activePath, code, language)
+      if (targetModel && editorInstance.getModel() !== targetModel) {
+        editorInstance.setModel(targetModel)
+      }
+    } else {
+      const model = editorInstance.getModel()
+      if (model) {
+        if (model.getLanguageId() !== language) {
+          monacoInstance.editor.setModelLanguage(model, language)
+        }
+        if (model.getValue() !== code) {
+          editorInstance.setValue(code)
+        }
+      }
+    }
+  } finally {
+    isSyncingModel = false
+  }
+}
+
 onMounted(async () => {
+  try {
+    const saved = localStorage.getItem('molo_monaco_toolbar_visible')
+    if (saved !== null) {
+      isToolbarVisible.value = saved === 'true'
+    }
+  } catch {}
+
   await nextTick()
   if (!editorContainer.value) return
 
@@ -47,37 +107,32 @@ onMounted(async () => {
   monacoInstance = ctx.monaco
   monacoCtx = ctx
 
-  if (props.initialCode) {
-    editorInstance.setValue(props.initialCode)
-  }
+  applyActiveDocument(props.initialCode ?? '', props.language || 'typescript', props.activePath)
 
   editorInstance.onDidChangeModelContent(() => {
+    if (isSyncingModel) return
     const code = editorInstance.getValue()
     emit('update:code', code)
   })
 
-  // Ctrl+Space открывает меню компонентов/композаблов
   editorInstance.addCommand(monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Space, () => {
     openMenuAtCursor()
   })
 
-  setTimeout(() => {
-    editorInstance.layout()
-  }, 100)
+  requestAnimationFrame(() => {
+    editorInstance?.layout()
+  })
 
   menuFiles.value = files
 })
 
-// Открытие меню в позиции курсора
 function openMenuAtCursor() {
   if (!editorInstance || !editorContainer.value) return
 
   const position = editorInstance.getPosition()
   if (!position) return
 
-  const editorDomNode = editorContainer.value
-  const editorRect = editorDomNode.getBoundingClientRect()
-
+  const editorRect = editorContainer.value.getBoundingClientRect()
   const cursorCoords = editorInstance.getScrolledVisiblePosition(position)
   if (!cursorCoords) return
 
@@ -90,7 +145,6 @@ function openMenuAtCursor() {
   isMenuOpen.value = true
 }
 
-// Открытие меню по кнопке (в позиции кнопки)
 function openMenuFromButton(event: MouseEvent) {
   const button = event.currentTarget as HTMLElement
   const rect = button.getBoundingClientRect()
@@ -103,9 +157,6 @@ function openMenuFromButton(event: MouseEvent) {
   isMenuOpen.value = true
 }
 
-
-// Находим строку, после которой стоит вставлять новый import
-// (сразу после последнего существующего import-блока в начале файла)
 function findImportInsertLine(model: any): number {
   const lineCount = model.getLineCount()
   let lastImportLine = 0
@@ -127,7 +178,6 @@ function findImportInsertLine(model: any): number {
   return lastImportLine > 0 ? lastImportLine + 1 : 1
 }
 
-// Вставка кода из меню: import (если его ещё нет) + сниппет использования на месте курсора
 function insertCode(payload: InsertPayload) {
   if (!editorInstance || !monacoInstance) return
 
@@ -162,13 +212,12 @@ function insertCode(payload: InsertPayload) {
   isMenuOpen.value = false
 }
 
-// Закрытие меню
 function closeMenu() {
   isMenuOpen.value = false
 }
 
-// Уничтожение
 onUnmounted(() => {
+  if (filesSyncTimer) clearTimeout(filesSyncTimer)
   if (editorInstance) {
     editorInstance.dispose()
     editorInstance = null
@@ -177,44 +226,27 @@ onUnmounted(() => {
   monacoInstance = null
 })
 
-// Обновление при изменении пропсов
-watch(() => props.initialCode, (newCode) => {
-  if (editorInstance && newCode !== undefined) {
-    const current = editorInstance.getValue()
-    if (current !== newCode) {
-      editorInstance.setValue(newCode)
-    }
-  }
+watch(() => [props.activePath, props.language, props.initialCode] as const, ([path, lang, code]) => {
+  if (!editorInstance) return
+  applyActiveDocument(code ?? '', lang || 'typescript', path)
 })
 
 watch(() => props.files, (newFiles) => {
-  if (monacoCtx && props.files) {
-    monacoCtx.fs.loadFiles(props.files)
-    monacoCtx.vfs.loadModuleFiles({
-      code: props.initialCode || '',
-      files: props.files
-    })
-    monacoCtx.refreshTypes(props.files)
-    menuFiles.value = props.files
-  }
-}, { deep: true })
-
-watch(() => props.language, (newLang) => {
-  if (editorInstance && monacoInstance) {
-    const model = editorInstance.getModel()
-    if (model) {
-      monacoInstance.editor.setModelLanguage(model, newLang)
-    }
-  }
+  if (!monacoCtx || !newFiles) return
+  if (filesSyncTimer) clearTimeout(filesSyncTimer)
+  filesSyncTimer = setTimeout(() => {
+    if (!monacoCtx) return
+    monacoCtx.fs.loadFiles(newFiles)
+    monacoCtx.vfs.syncFiles(newFiles, props.activePath)
+    monacoCtx.refreshTypes(newFiles)
+    menuFiles.value = newFiles
+  }, 300)
 })
 
-// Expose методы для родителя
 defineExpose({
   getValue: () => editorInstance?.getValue() || '',
   setValue: (code: string) => {
-    if (editorInstance) {
-      editorInstance.setValue(code)
-    }
+    applyActiveDocument(code, props.language || 'typescript', props.activePath)
   },
   layout: () => {
     if (editorInstance) {
@@ -231,20 +263,49 @@ defineExpose({
 
 <template>
   <div class="monaco-wrapper">
-    <!-- Контейнер для редактора -->
-    <div ref="editorContainer" class="monaco-container"></div>
+    <div v-if="isToolbarVisible" class="monaco-toolbar">
+      <div class="toolbar-left">
+        <span class="toolbar-lang-badge">
+          <UIMoloSticker name="code" :size="12" />
+          <span>{{ props.language || 'typescript' }}</span>
+        </span>
+        <span v-if="props.files?.length" class="toolbar-files-badge">
+          {{ props.files.length }} ф.
+        </span>
+      </div>
 
-    <!-- Плавающая кнопка для вызова меню -->
+      <div class="toolbar-right">
+        <UIMoloButton
+            class="action small monaco-tools-btn"
+            @click="openMenuFromButton"
+            title="Вставить компонент или композабл (Ctrl+Space)"
+        >
+          <UIMoloSticker name="package" :size="13" />
+          <span>Инструменты</span>
+          <span class="hotkey-pill">Ctrl+Space</span>
+        </UIMoloButton>
+
+        <UIMoloButton
+            class="transparent small monaco-collapse-btn"
+            @click="toggleToolbar"
+            title="Скрыть панель инструментов"
+        >
+          <UIMoloSticker name="eye-off" :size="13" />
+        </UIMoloButton>
+      </div>
+    </div>
+
     <UIMoloButton
-        class="monaco-menu-button action"
-        @click="openMenuFromButton"
-        title="Вставить компонент или композабл (Ctrl+Space)"
+        v-else
+        class="monaco-floating-toggle confirm"
+        @click="toggleToolbar"
+        title="Показать панель инструментов (Ctrl+Space открывает меню)"
     >
-      <span class="button-icon">📦</span>
-      <span class="button-text">Инструменты</span>
+      <UIMoloSticker name="package" :size="14" />
     </UIMoloButton>
 
-    <!-- Меню -->
+    <div ref="editorContainer" class="monaco-container"></div>
+
     <Teleport to="body">
       <MonacoMenu
           v-if="isMenuOpen"
@@ -265,67 +326,106 @@ defineExpose({
   width: 100%;
   background: #1a1b26;
   position: relative;
+  overflow: hidden;
+}
+
+.monaco-toolbar {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  background: rgba(15, 17, 26, 0.75);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--half_opacity_border, rgba(255, 255, 255, 0.08));
+  flex-shrink: 0;
+  z-index: 5;
+}
+
+.toolbar-left,
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.toolbar-lang-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-family: monospace;
+  color: #8592a6;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  text-transform: lowercase;
+}
+
+.toolbar-files-badge {
+  font-size: 10px;
+  color: #64748b;
+}
+
+.monaco-tools-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 3px 8px;
+}
+
+.hotkey-pill {
+  font-size: 9px;
+  font-family: monospace;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.7);
+  letter-spacing: 0.2px;
+}
+
+.monaco-collapse-btn {
+  padding: 4px 6px;
+  opacity: 0.65;
+  transition: opacity 0.2s ease;
+}
+
+.monaco-collapse-btn:hover {
+  opacity: 1;
+}
+
+.monaco-floating-toggle {
+  position: absolute;
+  top: 6px;
+  right: 14px;
+  z-index: 10;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(20, 23, 33, 0.65);
+  backdrop-filter: blur(8px);
+  color: #94a3b8;
+  cursor: pointer;
+  opacity: 0.45;
+  transition: all 0.2s ease;
+}
+
+.monaco-floating-toggle:hover {
+  opacity: 1;
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(20, 23, 33, 0.95);
+  transform: scale(1.05);
 }
 
 .monaco-container {
   flex: 1;
   min-height: 0;
   width: 100%;
-}
-
-.monaco-menu-button {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  z-index: 12;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  color: #abb2bf;
-  cursor: pointer;
-  font-size: 13px;
-  font-family: inherit;
-  transition: all 0.2s ease;
-  backdrop-filter: blur(8px);
-}
-
-.monaco-menu-button:active {
-  transform: translateY(0px);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-}
-
-.button-icon {
-  font-size: 16px;
-  line-height: 1;
-}
-
-.button-text {
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: 0.3px;
-}
-
-@media (max-width: 768px) {
-  .monaco-menu-button {
-    top: 8px;
-    right: 8px;
-    padding: 4px 10px;
-    font-size: 12px;
-  }
-
-  .button-text {
-    display: none;
-  }
-
-  .button-icon {
-    font-size: 20px;
-  }
-
-  .monaco-menu-button {
-    width: 40px;
-    height: 40px;
-    justify-content: center;
-  }
 }
 </style>

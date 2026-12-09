@@ -14,7 +14,21 @@ function isPythonBot(code: string, files: any[] = []): boolean {
         all.includes('Dispatcher(') ||
         all.includes('aiogram') ||
         all.includes('infinity_polling') ||
+        all.includes('discord') ||
         all.includes('while True:')
+    )
+}
+
+function isJsBot(code: string, files: any[] = []): boolean {
+    const all = [code, ...(files || []).map(f => f?.code || '')].join('\n')
+    if (!all.trim()) return false
+    return (
+        (all.includes('grammy') && /\.start\s*\(/.test(all)) ||
+        (all.includes('telegraf') && /\.launch\s*\(/.test(all)) ||
+        all.includes('node-telegram-bot-api') ||
+        (all.includes('discord.js') && /\.login\s*\(/.test(all)) ||
+        /\bwhile\s*\(\s*true\s*\)/.test(all) ||
+        /\.startPolling\s*\(/.test(all)
     )
 }
 
@@ -45,13 +59,18 @@ export default defineEventHandler(async (event) => {
         }
 
         let finalData: any = null
-        let pyBundle: any = null
+        let moduleBundle: any = null
         const isPy = moduleDoc.format === 'py'
-        const isBot = isPy && isPythonBot(moduleDoc.code || '', moduleDoc.files || [])
+        const isJs = moduleDoc.format === 'js' || moduleDoc.format === 'ts'
+        const isBot = isPy
+            ? isPythonBot(moduleDoc.code || '', moduleDoc.files || [])
+            : isJs
+                ? isJsBot(moduleDoc.code || '', moduleDoc.files || [])
+                : false
 
-        // 1. Обработка Python-модуля (бота или скрипта) либо JS/TS-модуля
+        // 1. Обработка Python-модуля, долгоживущего JS/TS-бота либо однократного HTTP JS/TS-модуля
         if (isPy) {
-            pyBundle = await buildPythonBundleFromMoloDb(enterpriseId, String(moduleDoc._id))
+            moduleBundle = await buildPythonBundleFromMoloDb(enterpriseId, String(moduleDoc._id))
 
             finalData = {
                 type: 'python_bot_daemon',
@@ -61,6 +80,39 @@ export default defineEventHandler(async (event) => {
                 startedAt: new Date().toISOString(),
                 files: [
                     `${moduleDoc.fileName || 'main'}.py`,
+                    ...(moduleDoc.files || []).map((f: any) => f.path || f.name)
+                ]
+            }
+        } else if (isJs && isBot) {
+            const rawDeps = moduleDoc.dependencies instanceof Map
+                ? Object.fromEntries(moduleDoc.dependencies.entries())
+                : (moduleDoc.dependencies || {})
+
+            moduleBundle = {
+                moduleId: String(moduleDoc._id),
+                enterpriseId,
+                name: moduleDoc.name,
+                fileName: moduleDoc.fileName || 'index',
+                format: moduleDoc.format,
+                code: moduleDoc.code || '',
+                files: (moduleDoc.files || []).map((f: any) => ({
+                    name: f.name,
+                    path: f.path || f.name,
+                    format: f.format || 'js',
+                    code: f.code || '',
+                    isServerFile: Boolean(f.isServerFile)
+                })),
+                dependencies: rawDeps
+            }
+
+            finalData = {
+                type: 'js_bot_daemon',
+                status: 'starting',
+                engine: 'node-worker-thread',
+                module: moduleDoc.name,
+                startedAt: new Date().toISOString(),
+                files: [
+                    `${moduleDoc.fileName || 'index'}.${moduleDoc.format}`,
                     ...(moduleDoc.files || []).map((f: any) => f.path || f.name)
                 ]
             }
@@ -105,7 +157,7 @@ export default defineEventHandler(async (event) => {
                         file: endpoint.file || '',
                         format: moduleDoc.format,
                         isBot,
-                        moduleBundle: pyBundle,
+                        moduleBundle,
                         methods: endpoint.methods || ['GET'],
                         keyHash: String(endpoint.connectKeyHash).toLowerCase(),
                         data: finalData,
@@ -136,7 +188,7 @@ export default defineEventHandler(async (event) => {
                         file: endpoint.file || '',
                         format: moduleDoc.format,
                         isBot,
-                        moduleBundle: pyBundle,
+                        moduleBundle,
                         methods: endpoint.methods || ['GET'],
                         keyHash: endpoint.connectKeyHash,
                         data: finalData

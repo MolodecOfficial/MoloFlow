@@ -61,7 +61,7 @@ const openTool = (tool: typeof tools[number]) => {
   display: flex;
   align-items: center;
   padding: 10px 20px;
-  z-index: 100;
+  z-index: 1;
 }
 
 /* Основная glass-панель */

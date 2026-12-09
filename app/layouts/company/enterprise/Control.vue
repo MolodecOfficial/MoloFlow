@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '~~/stores/appStore'
 import { useWindowManager } from '~~/app/composables/window/useWindowManager'
+import { useMoloDb } from '~/composables/useMoloDb'
 
 const { openWindow } = useWindowManager()
 const { addNotification } = useNotifications('Управление предприятием')
@@ -263,7 +264,7 @@ function openDirectory() {
 
 function openConfigurator() {
   const enterpriseId = store.getEnterpriseId()
-  openWindow('configurator', { enterpriseId }, {
+  openWindow('access', { enterpriseId }, {
     width: 1100,
     height: 750,
     minWidth: 700,
@@ -279,9 +280,12 @@ async function loadWorkspaceFolders() {
   folderSetupError.value = null
 
   try {
-    folders.value = await $fetch<WorkspaceFolder[]>('/api/workspace/folders', {
-      query: { enterpriseId }
-    })
+    const list = await useMoloDb('workspace').workspace_folders.find({})
+    folders.value = (list || []).map((f: any) => ({
+      id: String(f._id || f.id),
+      name: f.name,
+      parentId: f.parentId ? String(f.parentId) : null
+    }))
     if (folders.value.length === 0) {
       folderSetupOpen.value = true
     }
@@ -374,11 +378,12 @@ async function createFolderNode(
   if (existing) {
     folderId = existing.id
   } else {
-    const created = await $fetch<WorkspaceFolder>('/api/workspace/folders', {
-      method: 'POST',
-      query: { enterpriseId },
-      body: { name: node.name, parentId },
-    })
+    const raw = await useMoloDb('workspace').workspace_folders.insert({ name: node.name, parentId })
+    const created: WorkspaceFolder = {
+      id: String(raw._id || raw.id),
+      name: raw.name,
+      parentId: raw.parentId ? String(raw.parentId) : null
+    }
     folders.value.push(created)
     folderId = created.id
   }
@@ -665,24 +670,6 @@ onMounted(async () => {
               </button>
             </div>
           </section>
-        </template>
-
-        <template #footer>
-          <UIMoloButton
-              class="close"
-              :disabled="creatingFolders"
-              @click="folderSetupOpen = false"
-          >
-            Отмена
-          </UIMoloButton>
-          <UIMoloButton
-              class="confirm"
-              :disabled="creatingFolders"
-              @click="createSelectedFolderStructure"
-          >
-            <UIMoloLoaders v-if="creatingFolders" btnLoader />
-            <span v-else>Создать структуру</span>
-          </UIMoloButton>
         </template>
       </UIMoloModal>
     </template>

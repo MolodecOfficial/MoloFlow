@@ -15,6 +15,9 @@ export default defineEventHandler(async (event) => {
     }
 
     const targetFile = files[0]
+    if (!targetFile) {
+        throw createError({ statusCode: 404, statusMessage: 'Инсталлятор не найден в базе данных' })
+    }
     setResponseHeaders(event, {
         'Content-Type': 'application/octet-stream',
         'Content-Disposition': `attachment; filename="${encodeURIComponent(targetFile.filename)}"`,

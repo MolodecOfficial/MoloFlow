@@ -53,6 +53,7 @@ async function verifyModuleToken(token: string): Promise<{ enterpriseId: string;
     const parts = token.split('.')
     if (parts.length !== 3) return null
     const [enterpriseId, moduleId, sig] = parts
+    if (!enterpriseId || !moduleId || !sig) return null
     if (!TOKEN_ID_RE.test(enterpriseId) || !TOKEN_ID_RE.test(moduleId)) return null
 
     const expected = sign(await signingSecret(), `${enterpriseId}.${moduleId}`)

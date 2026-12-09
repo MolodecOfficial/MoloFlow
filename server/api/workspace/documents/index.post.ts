@@ -1,4 +1,5 @@
 import { setResponseStatus } from 'h3'
+import { Types } from 'mongoose'
 import { tenantModels } from '~~/server/utils/tenant/tenantDb'
 import { resolveActor } from '~~/server/utils/moloDb/access'
 import {
@@ -12,6 +13,16 @@ export default defineEventHandler(async (event) => {
     const body = await readJsonBody(event)
     const { WorkspaceDocument } = tenantModels(enterpriseId)
 
+    const rawClientId = body._id ?? body.id
+    const clientId = typeof rawClientId === 'string' && Types.ObjectId.isValid(rawClientId) ? rawClientId.toLowerCase() : null
+    if (clientId) {
+        const existing: any = await WorkspaceDocument.findById(clientId).select('-content').lean()
+        if (existing) {
+            setResponseStatus(event, 200)
+            return serializeDocument(existing)
+        }
+    }
+
     const type = parseType(body.type)
     const name = body.name ? parseName(body.name) : (type === 'excel' ? 'Новая таблица' : 'Новый документ')
     const folderId = await resolveFolderId(enterpriseId, body.folderId)
@@ -20,6 +31,7 @@ export default defineEventHandler(async (event) => {
 
     const now = new Date()
     const doc = await WorkspaceDocument.create({
+        ...(clientId ? { _id: new Types.ObjectId(clientId) } : {}),
         enterpriseId,
         folderId,
         name,

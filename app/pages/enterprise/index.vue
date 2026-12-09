@@ -10,6 +10,7 @@ import logo from '~~/public/logo.ico'
 import { useAppStore, SESSION_FP_KEY } from '~~/stores/appStore'
 import { useAccessSync } from '~/composables/window/useAccessSync'
 import { ROLE_DEFAULT_PERMISSIONS, type UserRole } from '~/types/permissions'
+import CommandPalette from '~/components/CommandPalette.vue'
 
 const config = useRuntimeConfig()
 const appStore = useAppStore()
@@ -45,7 +46,8 @@ const {
   minimizeWindow,
   moveWindow,
   resizeWindow,
-  maximizeWindow
+  maximizeWindow,
+  snapWindow
 } = useWindowManager()
 
 // Фоновая сверка роли/прав с сервером (таймер + возврат фокуса окну)
@@ -78,7 +80,6 @@ const announceRoleChange = (from?: string | null, to?: string | null) => {
   addNotification('info', `Ваша роль изменена: ${from} → ${to}`)
   addLog('info', `Роль изменена: ${from} → ${to}`)
 
-  // Если права урезали — закрываем окна, чтобы не остались открытыми заблокированные разделы
   if (lostRights) closeAllWindows()
 }
 
@@ -95,7 +96,6 @@ watch(
         const [pUser, pEnt, pRole] = prev.split('|')
         const [cUser, cEnt, cRole] = cur.split('|')
         if (pUser !== cUser || pEnt !== cEnt) {
-          // Зашёл другой человек / другое предприятие — стол должен быть чистым
           closeAllWindows()
           addLog('info', 'Сессия изменилась: окна прошлого сеанса закрыты')
         } else {
@@ -112,6 +112,10 @@ watch(
 const name = computed(() => appStore.currentUser?.name || 'Гость')
 const role = computed(() => appStore.currentMemberRole || appStore.currentUser?.role || 'Пользователь')
 const enterpriseName = computed(() => appStore.enterpriseName)
+const openWindowsCount = computed(() => {
+  const list = unref(windows) as any[]
+  return Array.isArray(list) ? list.length : 0
+})
 
 useHead({
   title: computed(() => `Предприятие — ${enterpriseName.value || 'Загрузка...'}`)
@@ -162,7 +166,21 @@ const openSettings = () => {
   openWindow('customisation')
 }
 
-// Проверка обновлений через GitHub в Electron или fallback через Nuxt
+// Точка входа для Command Bar (Ctrl+K / Cmd+K)
+const openCommandBar = () => {
+  if (import.meta.client) {
+    window.dispatchEvent(new CustomEvent('molo-command-bar-open'))
+  }
+}
+
+const handleGlobalKeydown = (e: KeyboardEvent) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    openCommandBar()
+  }
+}
+
+// Проверка обновлений через GitHub в Electron
 async function checkForRemoteUpdates() {
   if (typeof window !== 'undefined' && (window as any).electronUpdater) {
     try {
@@ -263,7 +281,6 @@ onMounted(async () => {
   await preloadEnterpriseData()
   void checkForRemoteUpdates()
 
-  // Подписка на IPC события прогресса
   if (typeof window !== 'undefined' && (window as any).electronUpdater) {
     const updater = (window as any).electronUpdater
 
@@ -286,6 +303,7 @@ onMounted(async () => {
     })
   }
 
+  window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('storage', handleStorageChange)
   window.addEventListener('enterprise-login', handleEnterpriseLogin)
   window.addEventListener('enterprise-logout', handleEnterpriseLogout)
@@ -297,6 +315,7 @@ onUnmounted(() => {
   if (cleanupComplete) cleanupComplete()
   if (cleanupError) cleanupError()
 
+  window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('storage', handleStorageChange)
   window.removeEventListener('enterprise-login', handleEnterpriseLogin)
   window.removeEventListener('enterprise-logout', handleEnterpriseLogout)
@@ -316,14 +335,15 @@ function deleteUser() {
 
 <template>
   <MoloGuard :allowedRoles="['Администратор', 'Управляющий', 'Бухгалтер', 'Программист', 'Сотрудник', 'Наблюдатель', 'Пользователь']">
-    <div class="enterprise-container">
-      <div class="background">
-        <div class="orb orb-1"></div>
-        <div class="orb orb-2"></div>
-        <div class="orb orb-3"></div>
-        <img :src="logo" class="background-logo" alt="Logo" />
+    <div class="enterprise-shell">
+      <!-- Чистый архитектурный фон рабочего стола -->
+      <div class="desktop-backdrop" aria-hidden="true">
+        <div class="ambient-mesh"></div>
+        <div class="dot-grid"></div>
+        <img :src="logo" class="watermark-logo" alt="" />
       </div>
 
+      <!-- Уведомления (разведены с плашкой версии) -->
       <div class="notifications-wrapper">
         <LayoutMoloNotice
             v-for="(notification, index) in notifications"
@@ -339,41 +359,81 @@ function deleteUser() {
 
       <LayoutMoloLogger />
 
+      <!-- Экран загрузки -->
       <div v-if="isLoading" class="loading-state">
         <div class="loading-card">
           <div class="loading-spinner"></div>
-          <span class="loading-text">Загружаем рабочее пространство...</span>
+          <div class="loading-meta">
+            <span class="loading-title">MoloFlow OS</span>
+            <span class="loading-text">Инициализация рабочего пространства...</span>
+          </div>
         </div>
       </div>
 
-      <div v-else class="content">
-        <header class="topbar">
-          <div class="brand">
-            <div class="brand-text">
-              <h1 class="enterprise-title">MF:Предприятие</h1>
-              <p class="enterprise-subtitle">{{ enterpriseName }}</p>
+      <!-- Основной слой ОС -->
+      <div v-else class="os-layout">
+        <!-- Компактная верхняя панель в стиле macOS / Linear -->
+        <header class="os-topbar">
+          <!-- Левая часть: Бренд + Текущее предприятие -->
+          <div class="topbar-left">
+            <UIMoloButton class="small transparent">
+              <img :src="logo" class="brand-icon" alt="MoloFlow" />
+              <span class="brand-name">MF</span>
+            </UIMoloButton>
+
+            <span class="topbar-divider">/</span>
+
+            <div class="enterprise-badge" :title="enterpriseName || 'Предприятие'">
+              <span class="enterprise-name">{{ enterpriseName || 'Загрузка...' }}</span>
             </div>
           </div>
 
-          <div class="user-section">
-            <div class="user-card">
-              <div class="user-avatar" @click="openSettings">
-                {{ name?.charAt(0)?.toUpperCase() || 'U' }}
-              </div>
+          <!-- Центр: Быстрый командный центр (убийца меню 1С) -->
+          <div class="topbar-center">
+            <UIMoloButton
+                type="button"
+                class="command-trigger small"
+                title="Быстрый поиск и команды (Ctrl + K)"
+                @click="openCommandBar"
+            >
+              <span class="cmd-placeholder">Поиск документов, справочников, модулей...</span>
+              <kbd class="cmd-kbd">Ctrl K</kbd>
+            </UIMoloButton>
+          </div>
 
-              <div class="user-info">
-                <p class="greeting">Добро пожаловать</p>
-                <p class="user-name">{{ name }}</p>
-                <p class="user-role">{{ role }}</p>
-              </div>
+          <!-- Правая часть: Статус, Профиль, Выход -->
+          <div class="topbar-right">
+            <LayoutMoloOfflineStatus />
+            <div class="btn-group">
+              <UIMoloButton
+                  type="button"
+                  class="user-pill"
+                  title="Настройки и кастомизация"
+                  @click="openSettings"
+              >
+              <span class="user-avatar">
+                {{ name?.charAt(0)?.toUpperCase() || 'U' }}
+              </span>
+                <span class="user-meta">
+                <span class="user-name">{{ name }}</span>
+                <span class="user-role">{{ role }}</span>
+              </span>
+              </UIMoloButton>
+
+              <UIMoloButton
+                  type="button"
+                  class="close"
+                  title="Выйти из предприятия"
+                  @click="deleteUser"
+              >
+                <UIMoloSticker name="arrow" size="16"/>
+              </UIMoloButton>
             </div>
 
-            <UIMoloButton @click="deleteUser" class="close">
-              <span>Выйти</span>
-            </UIMoloButton>
           </div>
         </header>
 
+        <!-- Полноэкранная рабочая зона (Canvas) -->
         <main
             class="workspace"
             @dragover.prevent
@@ -381,16 +441,19 @@ function deleteUser() {
         >
           <DekstopMoloPinnedLayer />
 
-          <section class="workspace-header">
+          <section class="workspace-controls">
             <MoloMenu
                 :role="role"
                 @open-window="openWindow"
             />
             <LayoutMoloToolbar />
           </section>
-
-
         </main>
+
+        <!-- Глобальный поиск и командная палитра Ctrl+K -->
+        <CommandPalette />
+
+        <!-- Оконный менеджер -->
         <WindowWindowsManager
             :windows="windows"
             @close="closeWindow"
@@ -399,28 +462,39 @@ function deleteUser() {
             @move="moveWindow"
             @resize="resizeWindow"
             @maximize="maximizeWindow"
+            @snap="snapWindow"
             @open-window="openWindow"
         />
       </div>
 
-      <!-- Плашка версии снизу справа -->
-      <div class="version-tag-enterprise">
+      <!-- Минималистичная статус-плашка снизу справа -->
+      <div class="version-pill">
+        <span v-if="openWindowsCount > 0" class="windows-counter">
+          Окон: {{ openWindowsCount }}
+        </span>
+        <span v-if="openWindowsCount > 0" class="pill-sep">·</span>
         <span class="version-dot"></span>
         <span>{{ appVersion }}</span>
       </div>
 
-      <!-- Тост обновления с прогресс-баром скачивания -->
-      <transition name="notice-fade">
-        <div v-if="hasNewUpdate" class="version-update-toast">
-          <div class="toast-content-wrapper">
-            <div class="toast-header-row">
-              <div class="toast-left">
-                <span class="toast-badge">GitHub</span>
-                <div class="toast-text">
-                  <strong>Доступна версия {{ latestRemoteVersion }}</strong>
-                  <span v-if="!isDownloading && !isReadyToInstall">{{ updateNotes || 'Быстрое обновление с GitHub' }}</span>
-                  <span v-else-if="isDownloading">Загрузка: {{ transferredMb }} МБ из {{ totalMb }} МБ ({{ downloadPercent }}%)</span>
-                  <span v-else-if="isReadyToInstall" class="ready-text">Файл готов к установке</span>
+      <!-- Тост обновления в стиле Liquid Glass -->
+      <transition name="glass-rise">
+        <div v-if="hasNewUpdate" class="update-toast">
+          <div class="toast-inner">
+            <div class="toast-row">
+              <div class="toast-info">
+                <span class="toast-badge">Update</span>
+                <div class="toast-copy">
+                  <strong>MoloFlow {{ latestRemoteVersion }}</strong>
+                  <span v-if="!isDownloading && !isReadyToInstall">
+                    {{ updateNotes || 'Доступно обновление с GitHub' }}
+                  </span>
+                  <span v-else-if="isDownloading">
+                    Загрузка: {{ transferredMb }} / {{ totalMb }} МБ ({{ downloadPercent }}%)
+                  </span>
+                  <span v-else-if="isReadyToInstall" class="ready-text">
+                    Готово к установке
+                  </span>
                 </div>
               </div>
 
@@ -435,7 +509,7 @@ function deleteUser() {
 
                 <UIMoloButton
                     v-else-if="isReadyToInstall"
-                    class="confirm small highlight"
+                    class="confirm small ready-btn"
                     @click="applyUpdate"
                 >
                   Перезапустить
@@ -443,8 +517,9 @@ function deleteUser() {
 
                 <button
                     v-if="!isDownloading"
+                    type="button"
                     class="toast-close"
-                    title="Закрыть"
+                    title="Скрыть"
                     @click="hasNewUpdate = false"
                 >
                   ✕
@@ -452,9 +527,8 @@ function deleteUser() {
               </div>
             </div>
 
-            <!-- Прогресс-бар скачивания -->
-            <div v-if="isDownloading || isReadyToInstall" class="download-progress-container">
-              <div class="download-progress-bar" :style="{ width: `${downloadPercent}%` }"></div>
+            <div v-if="isDownloading || isReadyToInstall" class="progress-track">
+              <div class="progress-fill" :style="{ width: `${downloadPercent}%` }"></div>
             </div>
           </div>
         </div>
@@ -464,162 +538,440 @@ function deleteUser() {
 </template>
 
 <style scoped>
-.enterprise-container {
+/* ==========================================================================
+   ОБОЛОЧКА WEB-OS
+   ========================================================================== */
+.enterprise-shell {
   position: relative;
-  min-height: 100vh;
+  width: 100vw;
+  height: 100vh;
   overflow: hidden;
-  background:
-      radial-gradient(circle at top left, rgba(56, 114, 239, 0.08), transparent 40%),
-      radial-gradient(circle at bottom right, rgba(120, 119, 198, 0.08), transparent 40%),
-      linear-gradient(135deg, #09090b 0%, #111827 45%, #0f172a 100%);
-  color: #ffffff;
+  background-color: #07090f;
+  color: #f1f5f9;
+  user-select: none;
 }
-.background {
-  position: absolute; inset: 0; pointer-events: none; overflow: hidden;
-}
-.background-logo {
-  position: absolute; top: 50%; left: 50%; width: min(34vw, 420px);
-  transform: translate(-50%, -50%); opacity: 0.035; filter: grayscale(1) blur(1px); user-select: none;
-}
-.orb {
-  position: absolute; border-radius: 50%; filter: blur(90px); opacity: 0.18; animation: float 18s ease-in-out infinite;
-}
-.orb-1 { width: 320px; height: 320px; top: 8%; left: 6%; background: #3872ef; }
-.orb-2 { width: 260px; height: 260px; right: 10%; top: 15%; background: #7c3aed; animation-delay: -6s; }
-.orb-3 { width: 340px; height: 340px; bottom: 8%; left: 30%; background: #0ea5e9; animation-delay: -12s; }
-@keyframes float {
-  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
-  50% { transform: translate3d(0, -20px, 0) scale(1.06); }
-}
-.notifications-wrapper {
-  position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column-reverse; gap: 8px; z-index: 1000; pointer-events: none;
-}
-.notifications-wrapper > * { pointer-events: auto; }
-.loading-state { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; }
-.loading-card {
-  display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 32px 36px; border-radius: 24px;
-  background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); backdrop-filter: blur(20px);
-}
-.loading-spinner {
-  width: 42px; height: 42px; border-radius: 50%; border: 3px solid rgba(255, 255, 255, 0.12);
-  border-top-color: #3872ef; animation: spin 0.8s linear infinite;
-}
-@keyframes spin { to { transform: rotate(360deg); } }
-.content { position: relative; z-index: 1; min-height: 100vh; display: flex; flex-direction: column; }
-.topbar {
-  display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 24px 28px;
-  border-radius: 28px; -webkit-backdrop-filter: blur(22px);
-}
-.brand { display: flex; align-items: center; gap: 16px; min-width: 0; }
-.enterprise-title { margin: 0; font-size: clamp(1.55rem, 3vw, 2.35rem); font-weight: 800; color: #ffffff; }
-.enterprise-subtitle { margin: 6px 0 0; font-size: 0.95rem; color: rgba(255, 255, 255, 0.55); }
-.user-section { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
-.user-card { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 8px; border-radius: 18px; }
-.user-avatar {
-  cursor: pointer; width: 42px; height: 42px; border-radius: 6px; display: flex;
-  align-items: center; justify-content: center; font-weight: 700; font-size: 15px; color: #ffffff;
-  background: linear-gradient(135deg, #3872ef, #7c3aed);
-}
-.user-info { display: flex; flex-direction: column; }
-.greeting { margin: 0; font-size: 12px; color: rgba(255, 255, 255, 0.5); }
-.user-name { margin: 2px 0 0; font-size: 14px; font-weight: 600; color: #ffffff; }
-.user-role { margin: 2px 0 0; font-size: 11px; color: #38bdf8; }
-.workspace { position: relative; flex: 1; min-height: calc(100vh - 160px); overflow: hidden; }
-.workspace-header { display: flex; justify-content: space-between; }
 
-/* Плашка версии */
-.version-tag-enterprise {
-  position: fixed;
-  right: 14px;
-  bottom: 8px;
+/* ==========================================================================
+   АРХИТЕКТУРНЫЙ ФОН (БЕЗ ТЯЖЁЛЫХ АНИМАЦИЙ)
+   ========================================================================== */
+.desktop-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 0;
+}
+
+.ambient-mesh {
+  position: absolute;
+  inset: 0;
+  background:
+      radial-gradient(ellipse 60% 45% at 12% 0%, rgba(56, 189, 248, 0.11), transparent 65%),
+      radial-gradient(ellipse 50% 45% at 88% 100%, rgba(99, 102, 241, 0.1), transparent 65%),
+      radial-gradient(circle at 50% 50%, rgba(15, 23, 42, 0.4), #07090f 85%);
+}
+
+
+.watermark-logo {
+  position: absolute;
+  top: 52%;
+  left: 50%;
+  width: min(26vw, 320px);
+  transform: translate(-50%, -50%);
+  opacity: 0.028;
+  filter: grayscale(1);
+}
+
+/* ==========================================================================
+   ОСНОВНОЙ ЛЭЙАУТ И КОМПАКТНЫЙ ТОПБАР (52px)
+   ========================================================================== */
+.os-layout {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+.os-topbar {
+  height: 52px;
+  padding: 0 16px;
+  display: grid;
+  grid-template-columns: 1fr minmax(240px, 440px) 1fr;
+  align-items: center;
+  gap: 16px;
+  flex-shrink: 0;
+
+  background: rgba(11, 15, 25, 0.62);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.03);
+  z-index: 50;
+}
+
+/* Левая секция: Бренд и Предприятие */
+.topbar-left {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
+  gap: 10px;
+  min-width: 0;
+}
+
+
+.brand-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+}
+
+.brand-name {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+}
+
+.topbar-divider {
+  color: rgba(255, 255, 255, 0.18);
+  font-size: 15px;
+  font-weight: 300;
+}
+
+.enterprise-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.enterprise-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: rgba(248, 250, 252, 0.92);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Центр: Триггер Command Bar (Ctrl+K) */
+.topbar-center {
+  display: flex;
+  justify-content: space-between;
+}
+
+.command-trigger {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 9px;
+  border-radius: 9px;
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.command-trigger:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: rgba(255, 255, 255, 0.85);
+  box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 0 16px rgba(56, 189, 248, 0.12);
+}
+
+.cmd-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+
+.cmd-placeholder {
+  flex: 1;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmd-kbd {
+  padding: 2px 6px;
   border-radius: 5px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10px;
-  letter-spacing: 0.5px;
-  color: rgba(255, 255, 255, 0.25);
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(4px);
-  user-select: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.65);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+/* Правая секция: Статус, Профиль, Выход */
+.topbar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.user-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 3px 11px 3px 4px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.user-pill:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.user-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #ffffff;
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.user-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.15;
+}
+
+.user-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.user-role {
+  font-size: 10.5px;
+  color: #38bdf8;
+  opacity: 0.9;
+}
+
+/* ==========================================================================
+   РАБОЧАЯ ЗОНА
+   ========================================================================== */
+.workspace {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-controls {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 12px 16px;
   pointer-events: none;
-  z-index: 999;
+}
+
+.workspace-controls > * {
+  pointer-events: auto;
+}
+
+/* ==========================================================================
+   ЗАГРУЗКА
+   ========================================================================== */
+.loading-state {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+}
+
+.loading-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 26px;
+  border-radius: 16px;
+  background: rgba(15, 20, 32, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(24px) saturate(180%);
+}
+
+.loading-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(56, 189, 248, 0.18);
+  border-top-color: #38bdf8;
+  animation: spin 0.75s linear infinite;
+}
+
+.loading-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.loading-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.loading-text {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ==========================================================================
+   УВЕДОМЛЕНИЯ И ПЛАШКА ВЕРСИИ (РАЗВЕДЕНЫ ПО ВЫСОТЕ)
+   ========================================================================== */
+.notifications-wrapper {
+  position: fixed;
+  right: 16px;
+  bottom: 44px;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  z-index: 1000;
+  pointer-events: none;
+}
+
+.notifications-wrapper > * {
+  pointer-events: auto;
+}
+
+.version-pill {
+  position: fixed;
+  right: 16px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.42);
+  background: rgba(15, 20, 32, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(12px);
+  pointer-events: none;
+  z-index: 900;
+}
+
+.windows-counter {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.pill-sep {
+  opacity: 0.35;
 }
 
 .version-dot {
-  width: 4px;
-  height: 4px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: #38bdf8;
-  opacity: 0.5;
+  opacity: 0.75;
 }
 
-/* Тост обновления */
-.version-update-toast {
+/* ==========================================================================
+   ТОСТ ОБНОВЛЕНИЯ (LIQUID GLASS)
+   ========================================================================== */
+.update-toast {
   position: fixed;
-  right: 20px;
-  bottom: 34px;
-  background: rgba(18, 20, 29, 0.96);
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  border-top: 1px solid rgba(255, 255, 255, 0.25);
+  right: 16px;
+  bottom: 44px;
+  width: min(410px, calc(100vw - 32px));
   border-radius: 14px;
-  backdrop-filter: blur(24px);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7);
+  background: rgba(14, 19, 30, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.25),
+      0 12px 32px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(28px) saturate(190%);
   z-index: 9999;
-  width: 420px;
   overflow: hidden;
 }
 
-.toast-content-wrapper {
-  padding: 14px 16px;
+.toast-inner {
+  padding: 13px 15px;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.toast-header-row {
+.toast-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.toast-left {
+.toast-info {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .toast-badge {
+  padding: 3px 7px;
+  border-radius: 6px;
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.12);
+  letter-spacing: 0.05em;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
   border: 1px solid rgba(56, 189, 248, 0.3);
-  padding: 3px 6px;
-  border-radius: 5px;
   flex-shrink: 0;
 }
 
-.toast-text {
+.toast-copy {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 12px;
+  min-width: 0;
 }
 
-.toast-text strong {
-  color: #ffffff;
+.toast-copy strong {
   font-size: 13px;
+  color: #ffffff;
 }
 
-.toast-text span {
-  color: rgba(255, 255, 255, 0.7);
-  line-height: 1.3;
+.toast-copy span {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.68);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ready-text {
@@ -630,51 +982,70 @@ function deleteUser() {
 .toast-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
-.highlight {
-  background: #10b981 !important;
-}
-
-.download-progress-container {
-  width: 100%;
-  height: 6px;
-  background: rgba(255, 255, 255, 0.08);
-  border-radius: 3px;
-  overflow: hidden;
-}
-
-.download-progress-bar {
-  height: 100%;
-  background: linear-gradient(90deg, #38bdf8, #818cf8);
-  transition: width 0.2s ease;
-  border-radius: 3px;
+.ready-btn {
+  --btn-glass-bg: linear-gradient(180deg, rgba(16, 185, 129, 0.38) 0%, rgba(5, 150, 105, 0.25) 100%) !important;
+  --btn-glass-border: rgba(52, 211, 153, 0.55) !important;
 }
 
 .toast-close {
-  background: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   border: none;
-  color: rgba(255, 255, 255, 0.4);
-  font-size: 14px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 13px;
   cursor: pointer;
-  padding: 2px 4px;
-  transition: color 0.15s;
+  transition: background 0.15s, color 0.15s;
 }
 
 .toast-close:hover {
+  background: rgba(255, 255, 255, 0.08);
   color: #ffffff;
 }
 
-.notice-fade-enter-active,
-.notice-fade-leave-active {
-  transition: opacity 0.3s ease, transform 0.3s ease;
+.progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
 }
 
-.notice-fade-enter-from,
-.notice-fade-leave-to {
+.progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #818cf8);
+  transition: width 0.2s ease;
+}
+
+.glass-rise-enter-active,
+.glass-rise-leave-active {
+  transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.glass-rise-enter-from,
+.glass-rise-leave-to {
   opacity: 0;
-  transform: translateY(10px);
+  transform: translateY(10px) scale(0.98);
+}
+
+/* Адаптив для узких экранов */
+@media (max-width: 820px) {
+  .os-topbar {
+    grid-template-columns: auto 1fr auto;
+  }
+  .cmd-placeholder,
+  .user-meta {
+    display: none;
+  }
+  .command-trigger {
+    width: auto;
+    padding: 0 10px;
+  }
 }
 </style>

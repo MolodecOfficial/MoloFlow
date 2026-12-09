@@ -13,9 +13,12 @@ export class MoloDbClientError extends Error {
 }
 
 function session() {
-    const app: any = useAppStore()
-    const enterpriseId = String(app.getEnterpriseId?.() || app.currentEnterprise?._id || app.enterpriseId || '')
-    return { enterpriseId, headers: (): Record<string, string> => buildAuthHeaders(app.currentUser?._id) }
+    const app: any = typeof useAppStore === 'function' ? useAppStore() : null
+    let enterpriseId = String(app?.getEnterpriseId?.() || app?.currentEnterprise?._id || app?.enterpriseId || '')
+    if (!enterpriseId && typeof localStorage !== 'undefined') {
+        enterpriseId = localStorage.getItem('last_enterprise_id') || localStorage.getItem('current_enterprise_id') || ''
+    }
+    return { enterpriseId, headers: (): Record<string, string> => buildAuthHeaders(app?.currentUser?._id) }
 }
 
 async function request<T = any>(path: string, opts: { method?: string; body?: any } = {}): Promise<T> {
@@ -33,7 +36,12 @@ async function request<T = any>(path: string, opts: { method?: string; body?: an
 }
 
 const strip = ({ success, ...rest }: any) => rest
-const target = (t: any) => (typeof t === 'string' ? { id: t } : { filter: t ?? {} })
+const target = (t: any) => {
+    if (typeof t === 'string') return { id: t }
+    if (t && t._id) return { id: String(t._id) }
+    if (t && typeof t === 'object' && 'filter' in t && typeof t.filter === 'object') return { filter: t.filter }
+    return { filter: t ?? {} }
+}
 
 function collectionApi(call: (body: any) => Promise<any>) {
     return {
@@ -44,13 +52,41 @@ function collectionApi(call: (body: any) => Promise<any>) {
         count: async (filter: any = {}) => (await call({ op: 'count', filter })).count,
         insert: async (doc: any) => (await call({ op: 'insert', doc })).item,
         insertMany: async (docs: any[]) => (await call({ op: 'insertMany', docs })).items,
-        update: async (t: any, patch: any = {}, o: any = {}) => strip(await call({
-            op: 'update',
-            ...target(t),
-            patch,
-            ...o
-        })),
-        delete: async (t: any, o: any = {}) => strip(await call({ op: 'delete', ...target(t), ...o })),
+        update: async (t: any, patch: any = {}, o: any = {}) => {
+            let filterObj: any
+            let patchObj: any = patch
+            let optsObj: any = o
+
+            if (t && typeof t === 'object' && !Array.isArray(t) && ('patch' in t || 'filter' in t) && (!patch || Object.keys(patch).length === 0)) {
+                const { filter: f, patch: p, id: i, ...rest } = t
+                filterObj = f ? { filter: f } : i ? { id: String(i) } : (t._id ? { id: String(t._id) } : { filter: {} })
+                patchObj = p || {}
+                optsObj = { ...rest, ...o }
+            } else {
+                filterObj = target(t)
+            }
+
+            return strip(await call({
+                op: 'update',
+                ...filterObj,
+                patch: patchObj,
+                ...optsObj
+            }))
+        },
+        delete: async (t: any, o: any = {}) => {
+            let filterObj: any
+            let optsObj: any = o
+
+            if (t && typeof t === 'object' && !Array.isArray(t) && 'filter' in t && !t._id) {
+                const { filter: f, ...rest } = t
+                filterObj = { filter: f }
+                optsObj = { ...rest, ...o }
+            } else {
+                filterObj = target(t)
+            }
+
+            return strip(await call({ op: 'delete', ...filterObj, ...optsObj }))
+        },
         clear: async () => strip(await call({ op: 'delete', filter: {}, many: true, all: true }))
     }
 }

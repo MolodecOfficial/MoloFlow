@@ -4,6 +4,7 @@ import { TENANT_MODELS, type TenantModelName } from '~~/server/models/tenantSche
 import { tenantModels, getTenantConnection } from './tenantDb'
 import { ensureCompanyDb, removeLegacyBankCollection } from './enterpriseDb'
 import { ensureAllDirectoryCollections } from '~~/server/utils/directory/directoryCollections'
+import { syncTenantMenu } from '~~/server/utils/seeds/defaultMenuSeed'
 
 export interface CollectionStatus {
     collection: string
@@ -25,8 +26,9 @@ const EXTRA_COLLECTIONS = [
 
 export async function ensureTenantStructure(enterpriseId: string) {
     await ensureCompanyDb(enterpriseId)
-    // При создании/синхронизации предприятия гарантируем физические коллекции справочников.
+    // При создании/синхронизации предприятия гарантируем физические коллекции справочников и меню.
     await ensureAllDirectoryCollections(enterpriseId)
+    await syncTenantMenu(enterpriseId)
     const bankRemoved = await removeLegacyBankCollection(enterpriseId)
 
     const models = tenantModels(enterpriseId)

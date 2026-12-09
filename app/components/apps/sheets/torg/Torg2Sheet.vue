@@ -29,9 +29,11 @@ defineProps<{
 
       <div class="torg-header-codes">
         <table class="codes-table">
-          <tr><td>Форма по ОКУД</td><td class="bold">0330202</td></tr>
-          <tr><td>по ОКПО (получатель)</td><td>{{ doc.payer.okpo }}</td></tr>
-          <tr><td>по ОКПО (поставщик)</td><td>{{ doc.supplier.okpo }}</td></tr>
+          <tbody>
+            <tr><td>Форма по ОКУД</td><td class="bold">0330202</td></tr>
+            <tr><td>по ОКПО (получатель)</td><td>{{ doc.payer.okpo }}</td></tr>
+            <tr><td>по ОКПО (поставщик)</td><td>{{ doc.supplier.okpo }}</td></tr>
+          </tbody>
         </table>
       </div>
     </div>

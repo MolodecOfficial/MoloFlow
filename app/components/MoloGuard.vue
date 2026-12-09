@@ -72,23 +72,36 @@ const deniedText = computed(() =>
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 const loadAccess = async () => {
-  loading.value = true
-  step.value = 0
-  attempt.value = 1
   revoked.value = false
   verifyError.value = null
+
+  // 1. Мгновенно загружаем сохранённое состояние предприятия из localStorage
+  appStore.loadEnterpriseFromStorage()
+
+  // 2. Если данные предприятия уже есть в хранилище — пускаем пользователя МГНОВЕННО без задержки!
+  if (appStore.isEnterpriseLoaded) {
+    loading.value = false
+
+    // В фоне проводим сверку актуальных прав (Stale-While-Revalidate)
+    void appStore.refreshAccess().then((result) => {
+      if (result === 'revoked') {
+        revoked.value = true
+      }
+      // При сетевом таймауте или offline пользователя не блокируем
+    })
+    return
+  }
+
+  // 3. Если сессии в хранилище нет (первый холодный вход) — проверяем через сервер
+  loading.value = true
+  step.value = 1
+  attempt.value = 1
   const startedAt = Date.now()
 
   try {
-    appStore.loadEnterpriseFromStorage()
-    await wait(250)
-    step.value = 1
-
-    // Роль берём из базы (через сервер), а не из устаревшей копии в localStorage.
-    // Пока проверка не удалась — внутрь не пускаем.
     let result = await appStore.refreshAccess()
     while ((result === 'offline' || result === 'unauthorized') && attempt.value < MAX_ATTEMPTS) {
-      await wait(700 * attempt.value)
+      await wait(500 * attempt.value)
       attempt.value++
       result = await appStore.refreshAccess()
     }
@@ -96,15 +109,18 @@ const loadAccess = async () => {
     if (result === 'revoked') {
       revoked.value = true
     } else if (result === 'offline' || result === 'unauthorized') {
-      verifyError.value = appStore.accessError || 'сервер не ответил'
+      if (!appStore.isEnterpriseLoaded) {
+        verifyError.value = appStore.accessError || 'сервер не ответил'
+      }
     }
     step.value = 2
   } catch (err: any) {
     console.error('[MoloGuard] Ошибка проверки прав:', err)
-    verifyError.value = err?.message || 'неизвестная ошибка'
+    if (!appStore.isEnterpriseLoaded) {
+      verifyError.value = err?.message || 'неизвестная ошибка'
+    }
   } finally {
-    // Показываем экран проверки не меньше MIN_CHECK_MS, чтобы он не мелькал
-    const left = MIN_CHECK_MS - (Date.now() - startedAt)
+    const left = 300 - (Date.now() - startedAt)
     if (left > 0) await wait(left)
     loading.value = false
   }
@@ -131,7 +147,7 @@ onMounted(() => {
 
       <div class="guard-center">
         <div class="logo-wrap">
-          <img :src="logo" class="guard-logo" alt="MoloLab" />
+          <img :src="logo" class="guard-logo" alt="MoloFlow" />
         </div>
 
         <h2 class="guard-title">Проверка доступа</h2>
@@ -153,7 +169,7 @@ onMounted(() => {
         <h1 class="warn">Не удалось проверить права</h1>
         <p>Сервер не подтвердил ваши права доступа, поэтому вход приостановлен.</p>
         <p class="detail">{{ verifyError }}</p>
-        <div class="actions">
+        <div class="actions btn-group">
           <UIMoloButton @click="goToLogin" class="close">На главную</UIMoloButton>
           <UIMoloButton @click="loadAccess" class="confirm">Повторить</UIMoloButton>
         </div>
@@ -165,7 +181,7 @@ onMounted(() => {
         <img :src="error" alt="Доступ запрещен">
         <h1>Доступ запрещен</h1>
         <p>{{ deniedText }}</p>
-        <div class="actions">
+        <div class="actions btn-group">
           <UIMoloButton @click="goBack" class="close">Назад</UIMoloButton>
           <UIMoloButton @click="goToLogin" class="confirm">На главную</UIMoloButton>
         </div>
@@ -313,7 +329,6 @@ onMounted(() => {
 
 .actions {
   display: flex;
-  gap: 12px;
   justify-content: center;
 }
 </style>

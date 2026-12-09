@@ -1,73 +1,92 @@
-import { Menu } from '~~/server/models/menu.model';
+// server/api/menu/index.post.ts
+// Добавление групп и элементов меню строго внутри базы данных предприятия (molo_ent_<id>).
+import { defineEventHandler, readBody, getQuery, getHeader, createError } from 'h3'
+import { Types } from 'mongoose'
+import { tenantModels } from '~~/server/utils/tenant/tenantDb'
 
 export default defineEventHandler(async (event) => {
-    const body = await readBody(event);
-    const { action, groupId, ...data } = body;
+    const body = (await readBody(event)) || {}
+    const query = getQuery(event)
+    const enterpriseId = String(body.enterpriseId || query.enterpriseId || getHeader(event, 'x-enterprise-id') || '').trim()
 
-    // Создание новой группы
+    if (!enterpriseId) {
+        throw createError({ statusCode: 400, message: 'enterpriseId обязателен для управления меню предприятия' })
+    }
+
+    const { Menu } = tenantModels(enterpriseId)
+    const { action, groupId, ...data } = body
+
+    // Создание новой группы меню
     if (action === 'createGroup') {
-        const newGroup = new Menu({
-            id: data.placeName,
-            title: data.title,
-            placeName: data.placeName,
+        const placeName = String(data.placeName || data.id || `group_${Date.now()}`).trim()
+        const newGroup = await Menu.create({
+            enterpriseId,
+            id: placeName,
+            title: String(data.title || placeName).trim(),
+            placeName,
             requiredRole: data.requiredRole || ['Управляющий'],
-            order: data.order || 0,
+            order: Number(data.order || 0),
             isActive: true,
             type: data.type || 'menu',
             items: []
-        });
+        })
 
-        await newGroup.save();
-        return newGroup;
+        return newGroup
     }
 
-    // Добавление пункта в существующую группу
+    // Добавление пункта в существующую группу меню
     if (action === 'addItem') {
-        const group = await Menu.findOne({ id: groupId });
+        const groupQuery = Types.ObjectId.isValid(String(groupId))
+            ? { $or: [{ _id: new Types.ObjectId(String(groupId)) }, { id: String(groupId) }, { placeName: String(groupId) }] }
+            : { $or: [{ id: String(groupId) }, { placeName: String(groupId) }] }
+
+        const group: any = await Menu.findOne(groupQuery)
         if (!group) {
-            throw createError({ statusCode: 404, message: 'Группа не найдена' });
+            throw createError({ statusCode: 404, message: 'Группа меню не найдена' })
         }
 
+        const itemPlaceName = String(data.placeName || data.id || `item_${Date.now()}`).trim()
         const newItem = {
-            id: data.placeName,
-            title: data.title,
-            placeName: data.placeName,
+            id: itemPlaceName,
+            title: String(data.title || itemPlaceName).trim(),
+            placeName: itemPlaceName,
             type: data.type || 'item',
-
             requiredRole: data.requiredRole || ['Управляющий'],
             isActive: true,
-
             componentName: data.componentName,
             componentPath: data.componentPath,
-
             items: []
-        };
+        }
 
         // Если есть parentId, добавляем во вложенный пункт
         if (data.parentId) {
             const addToParent = (items: any[]): any[] => {
-                return items.map(item => {
-                    if (item.id === data.parentId) {
+                return items.map((item) => {
+                    if (item.id === data.parentId || item.placeName === data.parentId) {
                         return {
                             ...item,
                             items: item.items ? [...item.items, newItem] : [newItem]
-                        };
+                        }
                     }
                     if (item.items) {
-                        return { ...item, items: addToParent(item.items) };
+                        return { ...item, items: addToParent(item.items) }
                     }
-                    return item;
-                });
-            };
+                    return item
+                })
+            }
 
-            group.items = addToParent(group.items || []);
+            group.items = addToParent(group.items || [])
         } else {
-            group.items = [...(group.items || []), newItem];
+            group.items = [...(group.items || []), newItem]
         }
 
-        await group.save();
-        return newItem;
+        await Menu.updateOne(
+            { _id: group._id },
+            { $set: { items: group.items, updatedAt: new Date() } }
+        )
+
+        return newItem
     }
 
-    throw createError({ statusCode: 400, message: 'Неверное действие' });
-});
+    throw createError({ statusCode: 400, message: 'Неверное действие (action)' })
+})

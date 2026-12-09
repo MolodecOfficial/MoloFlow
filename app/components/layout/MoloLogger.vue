@@ -76,7 +76,9 @@ const closeLogger = () => {
     <!-- Панель журнала -->
     <aside class="logger-panel">
       <!-- Шапка -->
-      <div class="panel-header">
+      <div class="panel-header"
+           @click.stop="toggleLogger"
+      >
         <div class="header-left">
           <span class="icon-wrap">
             <UIMoloSticker name="terminal" :size="14" />
@@ -227,6 +229,7 @@ const closeLogger = () => {
   border-bottom: 1px solid var(--half_opacity_border, rgba(255, 255, 255, 0.08));
   background: rgba(255, 255, 255, 0.02);
   flex-shrink: 0;
+  cursor: pointer;
   user-select: none;
 }
 

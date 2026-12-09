@@ -164,11 +164,64 @@ const dynamicModuleSchema = new Schema({
 dynamicModuleSchema.index({ fileName: 1 }, { unique: true })
 dynamicModuleSchema.index({ isPublic: 1, isActive: 1 })
 
+const menuItemSchema = new Schema({
+    id: { type: String, required: true },
+    title: { type: String, required: true },
+    placeName: { type: String, required: true },
+    type: { type: String, enum: ['folder', 'item'], default: 'item' },
+    requiredRole: [{ type: String, default: 'Пользователь' }],
+    isActive: { type: Boolean, default: true },
+    componentName: { type: String },
+    componentPath: { type: String },
+    isModule: { type: Boolean, default: false },
+    moduleId: { type: String },
+    format: { type: String },
+    moduleData: { type: Schema.Types.Mixed },
+    items: { type: [Schema.Types.Mixed], default: [] }
+}, { _id: false })
+
 const menuSchema = new Schema({
     enterpriseId: { type: String },
-    items: { type: [Schema.Types.Mixed], default: [] },
-    updatedAt: { type: Date, default: Date.now }
-})
+    id: { type: String, required: true },
+    title: { type: String, required: true },
+    placeName: { type: String, required: true },
+    order: { type: Number, default: 0 },
+    requiredRole: [{ type: String, default: 'Пользователь' }],
+    isActive: { type: Boolean, default: true },
+    type: { type: String, enum: ['menu', 'module'], default: 'menu' },
+    items: { type: [Schema.Types.Mixed], default: [] }
+}, { timestamps: true, minimize: false })
+menuSchema.index({ id: 1 })
+menuSchema.index({ placeName: 1 })
+menuSchema.index({ order: 1 })
+
+const pluginSchema = new Schema({
+    enterpriseId: { type: String },
+    name: { type: String, required: true, trim: true, maxlength: 120 },
+    title: { type: String, required: true, trim: true, maxlength: 120 },
+    fileName: { type: String, trim: true, maxlength: 120 },
+    targetFileName: { type: String, trim: true },
+    targetModuleId: { type: Schema.Types.Mixed },
+    description: { type: String, default: '', maxlength: 500 },
+    sticker: { type: String, default: 'puzzle' },
+    targetWindow: { type: String, required: true, default: 'directory' },
+    slot: { type: String, required: true, default: 'top-bar' },
+    anchorComponent: { type: String, default: 'header-actions' },
+    format: { type: String, enum: ['vue', 'js', 'ts'], default: 'vue' },
+    code: { type: String, default: '' },
+    files: { type: [Schema.Types.Mixed], default: [] },
+    hasServerCode: { type: Boolean, default: false },
+    dependencies: { type: Schema.Types.Mixed, default: () => ({}) },
+    devDependencies: { type: Schema.Types.Mixed, default: () => ({}) },
+    isEnabled: { type: Boolean, default: true },
+    isActive: { type: Boolean, default: true },
+    version: { type: Number, default: 1 },
+    config: { type: Schema.Types.Mixed, default: () => ({}) },
+    createdBy: { _id: { type: String }, name: { type: String }, role: { type: String } }
+}, { timestamps: true, minimize: false })
+pluginSchema.index({ name: 1 })
+pluginSchema.index({ targetWindow: 1, isEnabled: 1, isActive: 1 })
+pluginSchema.index({ targetFileName: 1, isEnabled: 1, isActive: 1 })
 
 export const TENANT_MODELS = {
     WorkspaceFolder: workspaceFolderSchema,
@@ -180,6 +233,7 @@ export const TENANT_MODELS = {
     MoloDatabase: moloDatabaseSchema,
     MoloEndpoint: moloEndpointSchema,
     DynamicModule: dynamicModuleSchema,
+    Plugin: pluginSchema,
     Menu: menuSchema
 } as const
 

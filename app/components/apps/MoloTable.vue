@@ -10,8 +10,6 @@ import * as XLSX from 'xlsx'
 import {type DirectoryLookupItem, useDirectoryInterpolator} from '~/composables/useDirectoryInterpolator'
 import DirectorySuggestDropdown from '~/components/directory/DirectorySuggestDropdown.vue'
 import type {ApiImportPayload, ApiSource} from '~/composables/table/useApiTable'
-import {createGSheetsEngine, errorMessage} from '~/composables/table/useGoogleSheetsSync'
-import {groupSegments, type CellChange, type GSheetsLink, type LinkMode} from '~/utils/gsheetsSync'
 
 const props = defineProps<{
   modelValue?: Record<string, any>
@@ -53,17 +51,8 @@ const IMPORT_DEFAULT_COL_W = 64
 
 /* ── Подключённые API-источники ── */
 const API_SOURCES_KEY = 'moloApiSources'
-/* ── Связи с Google Таблицами (хранятся внутри книги, как и API-источники) ── */
-const GS_LINKS_KEY = 'moloGSheetsLinks'
-const GS_POLL_MS = 30_000
 const apiModalOpen = ref(false)
 const apiSources = ref<ApiSource[]>([])
-
-const gsModalOpen = ref(false)
-const gsLinks = ref<GSheetsLink[]>([])
-const gsActive = ref<{ linkId: string | null; sheetName: string }>({linkId: null, sheetName: ''})
-const gsActiveLink = computed<GSheetsLink | null>(() => gsLinks.value.find(l => l.id === gsActive.value.linkId) ?? null)
-let gsPollTimer: ReturnType<typeof setInterval> | null = null
 
 function openMoloGraph() {
   const wb: any = univerAPIInstance?.getActiveWorkbook()
@@ -93,15 +82,52 @@ function readSources(data?: Record<string, any> | null): ApiSource[] {
   return Array.isArray(list) ? JSON.parse(JSON.stringify(list)) : []
 }
 
-function readGsLinks(data?: Record<string, any> | null): GSheetsLink[] {
-  const list = data?.[GS_LINKS_KEY]
-  return Array.isArray(list) ? JSON.parse(JSON.stringify(list)) : []
+function stripSources(data: Record<string, any>): Record<string, any> {
+  if (!data || typeof data !== 'object') return data || {}
+  if (!(API_SOURCES_KEY in data)) return data
+  const {[API_SOURCES_KEY]: _omit, ...rest} = data
+  return rest
 }
 
-function stripSources(data: Record<string, any>): Record<string, any> {
-  if (!(API_SOURCES_KEY in data) && !(GS_LINKS_KEY in data)) return data
-  const {[API_SOURCES_KEY]: _omit, [GS_LINKS_KEY]: _omitGs, ...rest} = data
-  return rest
+function sanitizeWorkbookData(data?: Record<string, any> | null): Record<string, any> {
+  if (!data || typeof data !== 'object' || !Object.keys(data).length) {
+    return {
+      name: 'Новая таблица',
+      sheetOrder: ['sheet_default'],
+      sheets: {
+        sheet_default: {
+          id: 'sheet_default',
+          name: 'Лист 1',
+          rowCount: 100,
+          columnCount: 26,
+          defaultColumnWidth: 88,
+          defaultRowHeight: 24,
+          cellData: {},
+          columnData: {},
+          rowData: {}
+        }
+      }
+    }
+  }
+  const clean = stripSources(data)
+  if (clean.sheets && typeof clean.sheets === 'object') {
+    for (const sId of Object.keys(clean.sheets)) {
+      const s = clean.sheets[sId]
+      if (!s) continue
+      if (!s.defaultColumnWidth || s.defaultColumnWidth <= 0) s.defaultColumnWidth = 88
+      if (!s.defaultRowHeight || s.defaultRowHeight <= 0) s.defaultRowHeight = 24
+      if (!s.columnData) s.columnData = {}
+      if (!s.rowData) s.rowData = {}
+      if (typeof s.columnData === 'object') {
+        for (const cKey of Object.keys(s.columnData)) {
+          if (s.columnData[cKey]?.w != null && s.columnData[cKey].w <= 0) {
+            s.columnData[cKey].w = 88
+          }
+        }
+      }
+    }
+  }
+  return clean
 }
 
 function serializeSources(): ApiSource[] {
@@ -125,7 +151,6 @@ function flushEmit(workbook?: any) {
   if (!base) return
   const extra: Record<string, any> = {}
   if (apiSources.value.length) extra[API_SOURCES_KEY] = serializeSources()
-  if (gsLinks.value.length) extra[GS_LINKS_KEY] = JSON.parse(JSON.stringify(gsLinks.value))
   const snapshot = Object.keys(extra).length ? {...base, ...extra} : base
   lastEmitted = snapshot
   emit('update:modelValue', snapshot)
@@ -143,8 +168,7 @@ function replaceWorkbook(data: Record<string, any>) {
     const oldId = api.getActiveWorkbook()?.getId()
     if (oldId) (api as any).disposeUnit?.(oldId)
     apiSources.value = readSources(data)
-    gsLinks.value = readGsLinks(data)
-    return api.createWorkbook(stripSources(data))
+    return api.createWorkbook(sanitizeWorkbookData(data))
   } catch (e) {
     console.error('Не удалось загрузить таблицу', e)
     return null
@@ -469,92 +493,6 @@ function handleApiImport({source, matrix, target}: ApiImportPayload) {
   }
 }
 
-/* ───────────────────────── Google Таблицы ───────────────────────── */
-
-const gsEngine = createGSheetsEngine({
-  readLocal: gsReadLocal,
-  writeLocal: gsWriteLocal,
-  persist: () => flushEmit(),
-})
-
-function gsLocalSheet(link: GSheetsLink): any {
-  const wb: any = univerAPIInstance?.getActiveWorkbook()
-  return wb?.getSheetBySheetId?.(link.localSheetId) ?? null
-}
-
-function gsReadLocal(link: GSheetsLink): any[][] | null {
-  const sheet = gsLocalSheet(link)
-  if (!sheet) return null
-  const rows = sheet.getRowCount?.() ?? 0
-  const cols = sheet.getColumnCount?.() ?? 0
-  if (rows <= 0 || cols <= 0) return []
-  const values: any[][] = sheet.getRange(0, 0, rows, cols).getValues?.() || []
-  return values.map(row => (row || []).map(v => (v === null || v === undefined ? '' : v)))
-}
-
-function gsWriteLocal(link: GSheetsLink, changes: CellChange[]) {
-  const sheet = gsLocalSheet(link)
-  if (!sheet) throw new Error('Лист не найден')
-  let needRows = 0
-  let needCols = 0
-  for (const ch of changes) {
-    needRows = Math.max(needRows, ch.r + 1)
-    needCols = Math.max(needCols, ch.c + 1)
-  }
-  ensureSheetCapacity(sheet, needRows, needCols)
-  for (const seg of groupSegments(changes)) {
-    sheet.getRange(seg.r, seg.c0, 1, seg.values.length).setValues([seg.values])
-  }
-}
-
-function openGsModal() {
-  const sheet: any = univerAPIInstance?.getActiveWorkbook()?.getActiveSheet()
-  gsActive.value = {
-    linkId: sheet ? (gsLinks.value.find(l => l.localSheetId === sheet.getSheetId())?.id ?? null) : null,
-    sheetName: sheet?.getSheetName?.() ?? '',
-  }
-  gsModalOpen.value = true
-}
-
-function handleGsLink({spreadsheetId, spreadsheetTitle, sheetTitle, mode}: {
-  spreadsheetId: string
-  spreadsheetTitle: string
-  sheetTitle: string
-  mode: LinkMode
-}) {
-  const sheet: any = univerAPIInstance?.getActiveWorkbook()?.getActiveSheet()
-  if (!sheet) return
-  if (gsLinks.value.some(l => l.localSheetId === sheet.getSheetId())) {
-    alert('Этот лист уже связан с Google Таблицей')
-    return
-  }
-  const link: GSheetsLink = {
-    id: `gs_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
-    localSheetId: sheet.getSheetId(),
-    localSheetName: sheet.getSheetName(),
-    spreadsheetId,
-    spreadsheetTitle,
-    sheetTitle,
-    base: [],
-    createdAt: new Date().toISOString(),
-  }
-  gsLinks.value.push(link)
-  flushEmit()
-  gsEngine.initLink(link, mode).catch((e) => {
-    gsEngine.status[link.id] = {busy: false, lastError: errorMessage(e)}
-  })
-}
-
-function unlinkGs(id: string) {
-  gsLinks.value = gsLinks.value.filter(l => l.id !== id)
-  flushEmit()
-}
-
-function syncGsNow(id: string) {
-  const link = gsLinks.value.find(l => l.id === id)
-  if (link) void gsEngine.syncLink(link)
-}
-
 function removeApiSource(id: string) {
   apiSources.value = apiSources.value.filter(s => s.id !== id)
   flushEmit()
@@ -693,8 +631,19 @@ function resizeUniver() {
   }
 }
 
+function handleExternalImport(e: any) {
+  if (e?.detail) {
+    const wb = replaceWorkbook(e.detail)
+    flushEmit(wb)
+  }
+}
+
 onMounted(async () => {
-  allDirectoryItems.value = await fetchAllDirectories()
+  // Загружаем подсказки справочников в фоне, не задерживая мгновенный запуск таблицы
+  fetchAllDirectories().then(items => {
+    allDirectoryItems.value = items || []
+  }).catch(() => {})
+
   if (!containerEl.value) return
   await nextTick()
 
@@ -713,22 +662,88 @@ onMounted(async () => {
   univerInstance = univer
   univerAPIInstance = univerAPI
 
+  if (typeof window !== 'undefined') {
+    (window as any).__moloTableAPI = {
+      univerAPI,
+      replaceWorkbook: (data: any) => replaceWorkbook(data),
+      updateData: (snapshot: any) => {
+        const wb = replaceWorkbook(snapshot)
+        flushEmit(wb)
+        return wb
+      },
+      getValues: (): any[][] => {
+        try {
+          const wb: any = univerAPI.getActiveWorkbook?.()
+          if (!wb) return []
+          const data = wb.save?.()
+          if (data?.sheets) {
+            const sheetId = data.sheetOrder?.[0] || Object.keys(data.sheets)[0]
+            const sheet = data.sheets[sheetId]
+            const cellData = sheet?.cellData || {}
+            const rowKeys = Object.keys(cellData).map(Number)
+            if (rowKeys.length > 0) {
+              const maxR = Math.max(...rowKeys)
+              let maxC = 0
+              for (const r of rowKeys) {
+                const cols = Object.keys(cellData[r] || {}).map(Number)
+                if (cols.length) maxC = Math.max(maxC, Math.max(...cols))
+              }
+              const matrix: any[][] = []
+              for (let r = 0; r <= maxR; r++) {
+                matrix[r] = []
+                for (let c = 0; c <= maxC; c++) {
+                  const cell = cellData[r]?.[c]
+                  matrix[r][c] = cell?.v !== undefined && cell?.v !== null ? cell.v : ''
+                }
+              }
+              return matrix
+            }
+          }
+          const sheet = wb.getActiveSheet?.()
+          if (sheet) {
+            const range = sheet.getDataRange?.() || sheet.getRange(0, 0, Math.min(sheet.getRowCount?.() || 50, 100), Math.min(sheet.getColumnCount?.() || 26, 50))
+            const vals = range?.getValues?.()
+            if (Array.isArray(vals) && vals.length) return vals
+          }
+          return []
+        } catch (e) {
+          console.warn('[__moloTableAPI] getValues error:', e)
+          return []
+        }
+      },
+      setCells: (changes: Array<{ r: number; c: number; v: any }>) => {
+        try {
+          const wb: any = univerAPI.getActiveWorkbook?.()
+          const sheet = wb?.getActiveSheet?.()
+          if (!sheet || !changes?.length) return
+          for (const ch of changes) {
+            sheet.getRange(ch.r, ch.c, 1, 1).setValue(ch.v)
+          }
+          flushEmit()
+        } catch (err) {
+          console.warn('[__moloTableAPI] setCells error:', err)
+        }
+      }
+    }
+    window.addEventListener('moloflow:import-table', handleExternalImport)
+  }
+
   const hasData = props.modelValue && Object.keys(props.modelValue).length > 0
   if (hasData) {
     apiSources.value = readSources(props.modelValue)
-    gsLinks.value = readGsLinks(props.modelValue)
   }
-  const workbook = univerAPI.createWorkbook(hasData ? stripSources(props.modelValue!) : {name: 'Новая таблица'})
+  const workbook = univerAPI.createWorkbook(hasData ? sanitizeWorkbookData(props.modelValue!) : sanitizeWorkbookData(null))
   lastEmitted = hasData ? toRaw(props.modelValue) : null
 
   bindEditorEvents(univerAPI)
-  gsPollTimer = setInterval(() => gsLinks.value.forEach(l => gsEngine.requestSync(l, 0)), GS_POLL_MS)
   window.addEventListener('keydown', handleGlobalKeyDown, true)
 
   const sub: any = univerAPI.onCommandExecuted((command: any) => {
     if (command?.type === 2) {
       scheduleEmit()
-      if (!gsEngine.isMuted()) gsLinks.value.forEach(l => gsEngine.requestSync(l))
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('moloflow:table-cell-change', { detail: { command } }))
+      }
     }
   })
   commandUnsub = () => (typeof sub === 'function' ? sub() : sub?.dispose?.())
@@ -754,12 +769,13 @@ watch(() => props.modelValue, (val) => {
 })
 
 onBeforeUnmount(() => {
-  if (saveTimeout) flushEmit()
-  if (gsPollTimer) {
-    clearInterval(gsPollTimer)
-    gsPollTimer = null
+  if (typeof window !== 'undefined') {
+    if ((window as any).__moloTableAPI?.univerAPI === univerAPIInstance) {
+      (window as any).__moloTableAPI = null
+    }
+    window.removeEventListener('moloflow:import-table', handleExternalImport)
   }
-  gsEngine.dispose()
+  if (saveTimeout) flushEmit()
   editDisposables.forEach(d => {
     try {
       typeof d === 'function' ? d() : d.dispose()
@@ -811,9 +827,6 @@ onBeforeUnmount(() => {
         <UIMoloButton class="small" title="Подключить API и показать данные таблицей" @click="apiModalOpen = true">
           <UIMoloSticker name="dev-json"/>
         </UIMoloButton>
-        <UIMoloButton class="small" title="Синхронизация с Google Таблицами" @click="openGsModal">
-          <UIMoloSticker name="cloud"/>
-        </UIMoloButton>
         <UIMoloButton class="small" title="MoloGraph: Авто-аналитика и диаграммы" @click="openMoloGraph">
           <UIMoloSticker name="sales"/>
         </UIMoloButton>
@@ -831,16 +844,6 @@ onBeforeUnmount(() => {
       :sources="apiSources"
       @import="handleApiImport"
       @remove="removeApiSource"
-  />
-  <AppsMoloGSheetsModal
-      v-model="gsModalOpen"
-      :links="gsLinks"
-      :active-link="gsActiveLink"
-      :active-sheet-name="gsActive.sheetName"
-      :statuses="gsEngine.status"
-      @link="handleGsLink"
-      @unlink="unlinkGs"
-      @sync="syncGsNow"
   />
   <AppsMoloGraphModal
       v-model="graphModalOpen"
@@ -900,8 +903,8 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   width: 100%;
   height: 100%;
-  min-width: 0;
-  min-height: 0;
+  min-width: 280px;
+  min-height: 200px;
   position: relative;
   overflow: hidden;
 }

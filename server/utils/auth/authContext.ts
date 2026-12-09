@@ -14,14 +14,16 @@ function decodeJwtPayload(token: string): any | null {
     }
 }
 
+const isClient = typeof globalThis !== 'undefined' && typeof (globalThis as any).window !== 'undefined'
+
 export function resolveAuthToken(): string | null {
-    if (typeof window === 'undefined') return null
+    if (!isClient || typeof localStorage === 'undefined') return null
     return localStorage.getItem('token') || localStorage.getItem('enterprise_token') || null
 }
 
 export function resolveUserId(storeUserId?: string | null): string | null {
     if (storeUserId) return String(storeUserId)
-    if (typeof window === 'undefined') return null
+    if (!isClient || typeof localStorage === 'undefined') return null
     try {
         const raw = localStorage.getItem('user')
         if (raw) {
@@ -42,7 +44,7 @@ export function resolveUserId(storeUserId?: string | null): string | null {
 }
 
 export function resolveUserName(): string | null {
-    if (typeof window === 'undefined') return null
+    if (!isClient || typeof localStorage === 'undefined') return null
     try {
         const raw = localStorage.getItem('user')
         if (raw) {

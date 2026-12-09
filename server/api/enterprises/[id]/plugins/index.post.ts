@@ -1,71 +1,58 @@
-import { Plugin } from '~~/server/models/plugin.model'
+import { defineEventHandler, getRouterParam, readBody, createError } from 'h3'
 import { tenantModels } from '~~/server/utils/tenant/tenantDb'
+import { ensureCompanyDb } from '~~/server/utils/tenant/enterpriseDb'
 
 export default defineEventHandler(async (event) => {
-    const enterpriseId = getRouterParam(event, 'enterpriseId')
+    const enterpriseId = getRouterParam(event, 'id') || getRouterParam(event, 'enterpriseId')
     if (!enterpriseId) {
         throw createError({ statusCode: 400, message: 'ID предприятия не указан' })
     }
 
-    const user = event.context.user
-    const body = await readBody(event)
+    await ensureCompanyDb(enterpriseId)
 
-    if (!body.name) {
-        throw createError({ statusCode: 400, message: 'Название плагина обязательно' })
-    }
-    if (!body.fileName) {
-        throw createError({ statusCode: 400, message: 'Название файла плагина обязательно' })
-    }
-    if (!body.targetFileName) {
-        throw createError({ statusCode: 400, message: 'Укажите fileName модуля, к которому относится плагин' })
+    const user = (event.context as any)?.user || (event.context as any)?.actor
+    const body = (await readBody(event)) || {}
+
+    const name = String(body.name || '').trim()
+    const title = String(body.title || name).trim()
+
+    if (!name) {
+        throw createError({ statusCode: 400, message: 'Уникальное имя плагина обязательно' })
     }
 
-    // Плагин обязан ссылаться на реально существующий в этом предприятии
-    // модуль. Ищем строго по enterpriseId, чтобы нельзя было привязать
-    // плагин к чужому модулю по угаданному fileName.
-    const targetModule = await tenantModels(enterpriseId).DynamicModule.findOne({
+    const { Plugin } = tenantModels(enterpriseId)
+    const clientId = typeof body._id === 'string' && /^[a-f0-9]{24}$/i.test(body._id) ? body._id.toLowerCase() : null
+    if (clientId) {
+        const existingById = await Plugin.findById(clientId).lean()
+        if (existingById) return { success: true, plugin: existingById }
+    }
+
+    const existing = await Plugin.findOne({ name, isActive: { $ne: false } })
+    if (existing) {
+        throw createError({ statusCode: 409, message: `Плагин с именем "${name}" уже существует` })
+    }
+
+    const plugin = await Plugin.create({
+        ...(clientId ? { _id: clientId } : {}),
         enterpriseId,
-        fileName: body.targetFileName,
-        isActive: true
-    }).select('_id fileName').lean()
-
-    if (!targetModule) {
-        throw createError({
-            statusCode: 404,
-            message: `Модуль с fileName "${body.targetFileName}" не найден в этом предприятии`
-        })
-    }
-
-    const files = (body.files || []).map((file: any) => ({
-        name: file.name,
-        path: file.path,
-        format: file.format,
-        code: file.code || '',
-        isServerFile: file.isServerFile || false,
-        size: file.size || 0
-    }))
-
-    let plugin
-    try {
-        plugin = await Plugin.create({
-            name: body.name,
-            fileName: body.fileName,
-            description: body.description || '',
-            targetFileName: targetModule.fileName,
-            targetModuleId: targetModule._id,
-            enterpriseId,
-            createdBy: user ? { _id: user.id, name: user.name, role: user.role } : { _id: 'system', name: 'System' },
-            isEnabled: body.isEnabled !== undefined ? !!body.isEnabled : true,
-            files,
-            dependencies: body.dependencies ? new Map(Object.entries(body.dependencies)) : new Map(),
-            devDependencies: body.devDependencies ? new Map(Object.entries(body.devDependencies)) : new Map()
-        })
-    } catch (err: any) {
-        if (err?.code === 11000) {
-            throw createError({ statusCode: 409, message: 'Плагин с таким именем уже существует для этого модуля' })
-        }
-        throw err
-    }
+        name,
+        title,
+        description: body.description || '',
+        sticker: body.sticker || 'puzzle',
+        targetWindow: body.targetWindow || 'directory',
+        slot: body.slot || 'top-bar',
+        anchorComponent: body.anchorComponent || 'header-actions',
+        format: body.format || 'vue',
+        code: body.code || '',
+        files: body.files || [],
+        dependencies: body.dependencies || {},
+        devDependencies: body.devDependencies || {},
+        isEnabled: body.isEnabled !== undefined ? !!body.isEnabled : true,
+        isActive: true,
+        version: body.version || 1,
+        config: body.config || {},
+        createdBy: user ? { _id: user.id || user._id, name: user.name || user.email, role: user.role } : { _id: 'system', name: 'System' }
+    })
 
     return { success: true, plugin }
 })

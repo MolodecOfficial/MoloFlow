@@ -2,8 +2,9 @@
 <script setup lang="ts">
 import { defineAsyncComponent, computed, ref, watch } from 'vue'
 import { getSystemWindow } from '~/composables/window/systemWindows'
-import DynamicModuleLoader from '~/layouts/modules/DynamicModuleLoader.vue'
-import Preview from '~/layouts/modules/Preview.vue'
+import DynamicModuleLoader from '~/layouts/configurator/DynamicModuleLoader.vue'
+import Preview from '~/layouts/configurator/Preview.vue'
+import WindowPluginsHost from '~/components/plugins/WindowPluginsHost.vue'
 
 const props = defineProps<{
   windowKey: string
@@ -173,6 +174,14 @@ watch(rawUrl, () => {
         <UIMoloLoaders wndLoader />
       </template>
     </Suspense>
+
+    <!-- Автоматический хост плагинов окна (БЕЗ изменения файлов окон!) -->
+    <WindowPluginsHost
+        v-if="!isExternalUrl && !isPreviewWindow"
+        :window-key="windowKey"
+        :window-data="props.data"
+        :unique-window-id="uniqueWindowId"
+    />
   </div>
 </template>
 
@@ -185,6 +194,7 @@ watch(rawUrl, () => {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  position: relative;
 }
 
 .external-frame-container {

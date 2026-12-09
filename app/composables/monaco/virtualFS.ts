@@ -6,14 +6,14 @@ export class VirtualFileSystem {
     private modelCache = new Map<string, monaco.editor.ITextModel>()
     private monacoInstance: typeof monaco | null = null
 
-    constructor(monaco?: typeof monaco) {
-        if (monaco) {
-            this.monacoInstance = monaco
+    constructor(monacoNs?: typeof monaco) {
+        if (monacoNs) {
+            this.monacoInstance = monacoNs
         }
     }
 
-    setMonaco(monaco: typeof monaco) {
-        this.monacoInstance = monaco
+    setMonaco(monacoNs: typeof monaco) {
+        this.monacoInstance = monacoNs
     }
 
     addFile(path: string, content: string, language?: string) {
@@ -25,9 +25,57 @@ export class VirtualFileSystem {
         }
     }
 
-    addFiles(files: Array<{ path: string, content: string, language?: string }>) {
+    addFiles(files: Array<{ path: string; content: string; language?: string }>) {
         for (const file of files) {
             this.addFile(file.path, file.content, file.language)
+        }
+    }
+
+    syncFiles(
+        files: Array<{ path: string; content: string; language?: string }>,
+        skipUriPath?: string
+    ) {
+        const nextMap = new Map<string, { path: string; content: string; language?: string }>()
+        for (const f of files || []) {
+            if (!f?.path) continue
+            const norm = this.normalizePath(f.path)
+            nextMap.set(norm, { path: norm, content: f.content || '', language: f.language })
+        }
+
+        const skipNorm = skipUriPath ? this.normalizePath(skipUriPath) : null
+
+        for (const [path, model] of [...this.modelCache.entries()]) {
+            if (!nextMap.has(path) && path !== skipNorm) {
+                try {
+                    model.dispose()
+                } catch {}
+                this.modelCache.delete(path)
+                this.files.delete(path)
+            }
+        }
+
+        for (const [path, f] of nextMap.entries()) {
+            this.files.set(path, f.content)
+            if (!this.monacoInstance || path === skipNorm) continue
+
+            const uri = this.monacoInstance.Uri.parse(`file:///${path}`)
+            const existing = this.monacoInstance.editor.getModel(uri)
+            if (existing) {
+                if (existing.getValue() !== f.content) {
+                    existing.setValue(f.content)
+                }
+                if (f.language && existing.getLanguageId() !== f.language) {
+                    this.monacoInstance.editor.setModelLanguage(existing, f.language)
+                }
+                this.modelCache.set(path, existing)
+            } else {
+                const model = this.monacoInstance.editor.createModel(
+                    f.content,
+                    f.language || this.getLanguageFromPath(path),
+                    uri
+                )
+                this.modelCache.set(path, model)
+            }
         }
     }
 
@@ -37,21 +85,18 @@ export class VirtualFileSystem {
         const normalizedPath = this.normalizePath(path)
         const uri = this.monacoInstance.Uri.parse(`file:///${normalizedPath}`)
 
-        // ПРОВЕРЯЕМ, СУЩЕСТВУЕТ ЛИ УЖЕ МОДЕЛЬ
         const existingModel = this.monacoInstance.editor.getModel(uri)
         if (existingModel) {
-            // Если модель существует, просто обновляем её содержимое
-            existingModel.setValue(content)
-            // Обновляем язык если нужно
-            if (language) {
+            if (existingModel.getValue() !== content) {
+                existingModel.setValue(content)
+            }
+            if (language && existingModel.getLanguageId() !== language) {
                 this.monacoInstance.editor.setModelLanguage(existingModel, language)
             }
-            // Сохраняем в кеш
             this.modelCache.set(normalizedPath, existingModel)
             return
         }
 
-        // Если модель не существует, создаём новую
         const model = this.monacoInstance.editor.createModel(
             content,
             language || this.getLanguageFromPath(path),
@@ -90,7 +135,7 @@ export class VirtualFileSystem {
 
         if (this.modelCache.has(normalized)) {
             const model = this.modelCache.get(normalized)
-            if (model) {
+            if (model && model.getValue() !== content) {
                 model.setValue(content)
             }
         }
@@ -113,7 +158,7 @@ export class VirtualFileSystem {
         return Array.from(this.files.keys())
     }
 
-    listFiles(): Array<{ path: string, content: string }> {
+    listFiles(): Array<{ path: string; content: string }> {
         return Array.from(this.files.entries()).map(([path, content]) => ({
             path,
             content
@@ -121,20 +166,15 @@ export class VirtualFileSystem {
     }
 
     clear() {
-        // Очищаем модели
         for (const [path, model] of this.modelCache) {
             try {
                 const uri = this.monacoInstance?.Uri.parse(`file:///${path}`)
                 if (uri) {
                     const existingModel = this.monacoInstance?.editor.getModel(uri)
-                    if (existingModel) {
-                        existingModel.dispose()
-                    }
+                    if (existingModel) existingModel.dispose()
                 }
                 model.dispose()
-            } catch (e) {
-                // Игнорируем ошибки при очистке
-            }
+            } catch {}
         }
         this.modelCache.clear()
         this.files.clear()
@@ -149,7 +189,6 @@ export class VirtualFileSystem {
 
             if (data.success) {
                 this.clear()
-                let count = 0
 
                 if (data.mainFile) {
                     this.addFile(
@@ -157,7 +196,6 @@ export class VirtualFileSystem {
                         data.mainFile.code || '',
                         this.getLanguageFromPath(data.mainFile.path)
                     )
-                    count++
                 }
 
                 if (data.files) {
@@ -167,18 +205,14 @@ export class VirtualFileSystem {
                             file.code || '',
                             this.getLanguageFromPath(file.path)
                         )
-                        count++
                     }
                 }
-
             }
-        } catch (error) {
-        }
+        } catch {}
     }
 
     async loadModuleFiles(moduleData: any) {
         this.clear()
-        let count = 0
 
         if (moduleData.code) {
             const mainPath = `${moduleData.fileName || 'module'}.${moduleData.format || 'vue'}`
@@ -187,7 +221,6 @@ export class VirtualFileSystem {
                 moduleData.code,
                 this.getLanguageFromPath(mainPath)
             )
-            count++
         }
 
         if (moduleData.files) {
@@ -198,10 +231,8 @@ export class VirtualFileSystem {
                     file.code || '',
                     this.getLanguageFromPath(path)
                 )
-                count++
             }
         }
-
     }
 }
 

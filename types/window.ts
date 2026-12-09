@@ -20,6 +20,8 @@ export interface WindowSizeOptions {
     minHeight?: number
 }
 
+export type WindowSnapState = 'left' | 'right' | 'top' | null
+
 /**
  * Открытое окно. Окно НЕ знает про файлы проекта — только про свой
  * ключ (key) и данные (data). Что рисовать по этому ключу — решает
@@ -36,6 +38,8 @@ export interface WindowItem {
     size: WindowSize
     previousSize?: { width: number; height: number }
     previousPosition?: WindowPosition
+    snapState?: WindowSnapState
+    previousSnapState?: WindowSnapState
     data?: any
 }
 

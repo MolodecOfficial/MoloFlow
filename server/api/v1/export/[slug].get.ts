@@ -18,6 +18,16 @@ export default defineEventHandler(async (event) => {
         })
     }
 
+    const code = String(query.code || query.id || '').trim()
+    const filter: Record<string, any> = {
+        enterpriseId,
+        directorySlug: slug
+    }
+    if (code) {
+        filter.code = code
+    }
+
+
     // 1. Проверяем предприятие
     const enterprise: any = await Enterprise.findById(enterpriseId).lean()
     if (!enterprise) {

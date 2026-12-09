@@ -1,5 +1,5 @@
 import { ref, watch } from 'vue'
-import type { WindowItem, WindowPosition, WindowSize, OpenWindowOptions } from '~/types/window'
+import type { WindowItem, WindowPosition, WindowSize, OpenWindowOptions, WindowSnapState } from '~/types/window'
 import { getSystemWindow } from './systemWindows'
 import { usePinnedItems } from './usePinnedItems'
 import { PERMISSIONS, ROLE_DEFAULT_PERMISSIONS, type PermissionKey, type UserRole } from '~/types/permissions'
@@ -32,6 +32,7 @@ interface StoredWindowSettings {
     size: { width: number; height: number }
     position: WindowPosition
     isMaximized?: boolean
+    snapState?: WindowSnapState
 }
 
 const getViewport = () => ({
@@ -73,7 +74,7 @@ export function useWindowManager() {
         try {
             const data = localStorage.getItem('currentEnterprise')
             if (data) return JSON.parse(data)?._id ?? null
-        } catch {}
+        } catch { }
         return null
     }
 
@@ -101,7 +102,7 @@ export function useWindowManager() {
                     const u = JSON.parse(rawUser)
                     if (u.role) return u.role as UserRole
                 }
-            } catch {}
+            } catch { }
         }
 
         return 'Программист'
@@ -219,6 +220,7 @@ export function useWindowManager() {
         let initialSize: WindowSize = { ...defaultSize }
         let initialPosition = getCascadePosition(initialSize.width, initialSize.height)
         let isMaximized = false
+        let snapState: WindowSnapState = null
 
         if (savedSettings) {
             initialSize = {
@@ -228,6 +230,7 @@ export function useWindowManager() {
             }
             initialPosition = clampToViewport(savedSettings.position, initialSize)
             isMaximized = savedSettings.isMaximized || false
+            snapState = savedSettings.snapState || null
         }
 
         const title =
@@ -248,6 +251,7 @@ export function useWindowManager() {
             isModal,
             position: initialPosition,
             size: { ...initialSize, isMaximized },
+            snapState,
             data: isDatabaseModule
                 ? { ...mergedData, moduleId: key, isLoading: true, error: null }
                 : mergedData,
@@ -302,6 +306,7 @@ export function useWindowManager() {
                 size: { width: win.size.width, height: win.size.height },
                 position: win.position,
                 isMaximized: win.size.isMaximized,
+                snapState: win.snapState,
             })
         }
     }
@@ -329,15 +334,61 @@ export function useWindowManager() {
 
         win.size.isMaximized = !win.size.isMaximized
         if (win.size.isMaximized) {
-            win.previousSize = { width: win.size.width, height: win.size.height }
-            win.previousPosition = { ...win.position }
+            if (win.snapState) {
+                win.previousSnapState = win.snapState
+                win.snapState = null
+            } else {
+                win.previousSize = { width: win.size.width, height: win.size.height }
+                win.previousPosition = { ...win.position }
+            }
             win.zIndex = 9999
         } else {
+            if (win.previousSnapState) {
+                win.snapState = win.previousSnapState
+                win.previousSnapState = undefined
+            } else {
+                if (win.previousSize) {
+                    win.size.width = win.previousSize.width
+                    win.size.height = win.previousSize.height
+                }
+                if (win.previousPosition) win.position = win.previousPosition
+            }
+            win.zIndex = ++zIndexCounter
+        }
+        persistIfNeeded(win)
+    }
+
+    const snapWindow = (id: string, snapState: WindowSnapState) => {
+        const win = windows.value.find(w => w.id === id)
+        if (!win) return
+
+        if (snapState === 'top') {
+            if (!win.size.isMaximized) {
+                maximizeWindow(id)
+            }
+            return
+        }
+
+        if (snapState === 'left' || snapState === 'right') {
+            if (!win.snapState && !win.size.isMaximized) {
+                win.previousSize = { width: win.size.width, height: win.size.height }
+                win.previousPosition = { ...win.position }
+            }
+            win.size.isMaximized = false
+            win.previousSnapState = undefined
+            win.snapState = snapState
+            win.zIndex = ++zIndexCounter
+        } else {
+            win.snapState = null
+            win.size.isMaximized = false
+            win.previousSnapState = undefined
             if (win.previousSize) {
                 win.size.width = win.previousSize.width
                 win.size.height = win.previousSize.height
             }
-            if (win.previousPosition) win.position = win.previousPosition
+            if (win.previousPosition) {
+                win.position = { ...win.previousPosition }
+            }
             win.zIndex = ++zIndexCounter
         }
         persistIfNeeded(win)
@@ -390,6 +441,7 @@ export function useWindowManager() {
         moveWindow,
         resizeWindow,
         maximizeWindow,
+        snapWindow,
         updateWindowData,
         updateWindowTitle,
         hasAccess,

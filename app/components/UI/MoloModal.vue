@@ -19,6 +19,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   'confirm': []               // нажали подтвердить
   'cancel': []                // нажали отмена / крестик / overlay
+  'close': []                 // алиас события закрытия для @close
 }>()
 
 const { addLog } = useLogger('Модальное окно')
@@ -44,6 +45,7 @@ const close = () => {
   if (isLoading.value) return // Не даём закрыть во время загрузки
   emit('update:modelValue', false)
   emit('cancel')
+  emit('close')
 }
 
 const confirm = async () => {
@@ -76,6 +78,7 @@ const confirm = async () => {
 
   // Закрываем только после успешного выполнения
   emit('update:modelValue', false)
+  emit('close')
 }
 
 const handleOverlayClick = () => {

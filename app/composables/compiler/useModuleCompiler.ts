@@ -51,6 +51,18 @@ async function loadAllComponents(): Promise<Record<string, any>> {
             if (!RESERVED_HTML_TAGS.has(lowerName)) {
                 result[lowerName] = component
             }
+
+            // Поддержка Nuxt-префиксов каталогов (например components/UI/MoloButton.vue -> UIMoloButton)
+            const relativePath = path.replace(/^.*\/components\//, '').replace(/\.vue$/, '')
+            const segments = relativePath.split('/')
+            if (segments.length > 1) {
+                const prefixedPascal = segments.map(s => s.charAt(0).toUpperCase() + s.slice(1)).join('')
+                result[prefixedPascal] = component
+                const prefixedLower = prefixedPascal.toLowerCase()
+                if (!RESERVED_HTML_TAGS.has(prefixedLower)) {
+                    result[prefixedLower] = component
+                }
+            }
         } catch (e) {
             console.warn(`[ModuleCompiler] Failed to load component: ${path}`, e)
         }
@@ -137,19 +149,83 @@ function parseCompilationError(error: any, code?: string): {
     }
 }
 
-let globalComposables: Record<string, ComposableFunction> | null = null
+let globalComposables: Record<string, ComposableFunction> | null =
+    (typeof window !== 'undefined' && (window as any).__moduleComposables) || null
+
+export function getGlobalComposables(): Record<string, ComposableFunction> {
+    if (globalComposables && Object.keys(globalComposables).length > 0) {
+        return globalComposables
+    }
+    if (typeof window !== 'undefined' && (window as any).__moduleComposables && Object.keys((window as any).__moduleComposables).length > 0) {
+        globalComposables = (window as any).__moduleComposables
+        return globalComposables!
+    }
+    return {}
+}
 
 export function setGlobalComposables(composables: Record<string, ComposableFunction>) {
-    globalComposables = composables
-    ;(window as any).__moduleComposables = composables
+    if (!composables) return
+    const current = (typeof window !== 'undefined' && (window as any).__moduleComposables) || {}
+    const merged = { ...current, ...composables }
+    globalComposables = merged
+    if (typeof window !== 'undefined') {
+        (window as any).__moduleComposables = merged
+    }
+}
+
+export async function ensureComposables(): Promise<Record<string, ComposableFunction>> {
+    const existing = getGlobalComposables()
+    if (Object.keys(existing).length > 0) {
+        return existing
+    }
+
+    try {
+        const [
+            loggerMod,
+            notifMod,
+            wmMod,
+            moloDbMod,
+            appStoreMod,
+            modulesStoreMod,
+            workspaceStoreMod
+        ] = await Promise.all([
+            import('~/composables/useLogger').catch(() => null),
+            import('~/composables/useNotifications').catch(() => null),
+            import('~/composables/window/useWindowManager').catch(() => null),
+            import('~/composables/useMoloDb').catch(() => null),
+            import('~~/stores/appStore').catch(() => null),
+            import('~~/stores/modulesStore').catch(() => null),
+            import('~~/stores/workspaceStore').catch(() => null)
+        ])
+
+        const defaults: Record<string, ComposableFunction> = {
+            ...(typeof window !== 'undefined' ? (window as any).__moduleComposables : {}),
+            ...(loggerMod?.useLogger ? { useLogger: loggerMod.useLogger } : {}),
+            ...(notifMod?.useNotifications ? { useNotifications: notifMod.useNotifications } : {}),
+            ...(wmMod?.useWindowManager ? { useWindowManager: wmMod.useWindowManager } : {}),
+            ...(moloDbMod?.useMoloDb ? { useMoloDb: moloDbMod.useMoloDb } : {}),
+            ...(moloDbMod?.useMoloDbAdmin ? { useMoloDbAdmin: moloDbMod.useMoloDbAdmin } : {}),
+            ...(appStoreMod?.useAppStore ? { useAppStore: appStoreMod.useAppStore } : {}),
+            ...(modulesStoreMod?.useModulesStore ? { useModulesStore: modulesStoreMod.useModulesStore } : {}),
+            ...(workspaceStoreMod?.useWorkspaceStore ? { useWorkspaceStore: workspaceStoreMod.useWorkspaceStore } : {})
+        }
+
+        setGlobalComposables(defaults)
+        return defaults
+    } catch (e) {
+        console.warn('[ModuleCompiler] Авто-инициализация composables:', e)
+        return getGlobalComposables()
+    }
 }
 
 const VIRTUAL_MODULES: Record<string, string[]> = {
     'composables/useLogger': ['useLogger'],
     'composables/useNotifications': ['useNotifications'],
     'composables/useWindowManager': ['useWindowManager'],
+    'composables/useMoloDb': ['useMoloDb'],
     'stores/moduleStore': ['useModulesStore'],
-    'stores/appStore': ['useAppStore']
+    'stores/appStore': ['useAppStore'],
+    'stores/workspaceStore': ['useWorkspaceStore']
 }
 
 function getVirtualModule(url: string): string | null {
@@ -518,8 +594,9 @@ async function prepareSFC(
             const scriptContent = scriptMatch[1]
             const { inlinedCode, dynamicComponents } = await processImports(scriptContent, localFiles, moduleId, dependencies, onStyle)
 
-            const declarations = globalComposables
-                ? Object.keys(globalComposables).map(name => `var ${name} = window.__moduleComposables?.${name}`).join('\n')
+            const composablesMap = getGlobalComposables()
+            const declarations = Object.keys(composablesMap).length > 0
+                ? Object.keys(composablesMap).map(name => `var ${name} = window.__moduleComposables?.${name}`).join('\n')
                 : ''
 
             const result = processedCode.replace(scriptRegex, `<script setup>\n${declarations}\n\n${inlinedCode}\n</script>`)
@@ -566,7 +643,15 @@ async function runCompilation(
 ): Promise<CompiledResult> {
 
     const registry = await loadAllComponents()
-    ;(window as any).__moduleComposables = globalComposables
+    if (!globalComposables || Object.keys(globalComposables).length === 0) {
+        await ensureComposables()
+    }
+    if (typeof window !== 'undefined' && globalComposables) {
+        (window as any).__moduleComposables = {
+            ...((window as any).__moduleComposables || {}),
+            ...globalComposables
+        }
+    }
 
     const safeDeps: Record<string, string> = {}
     if (dependencies instanceof Map) {
@@ -608,7 +693,7 @@ async function runCompilation(
         localFiles.set(withoutExt, { code: fileCode, path: filePath, format: file.format })
     }
 
-    const { sfc, dynamicComponents } = await prepareSFC(code, localFiles, moduleId, safeDeps, onStyle)
+    const { sfc, dynamicComponents } = await prepareSFC(code || '', localFiles, moduleId, safeDeps, onStyle)
 
     const files: Record<string, string> = { 'dynamic.vue': sfc }
 
@@ -745,8 +830,10 @@ export async function precompileModule(
     dependencies: Record<string, string> = {},
     version?: number | string
 ): Promise<void> {
-    if (!globalComposables) return
     if (!code?.trim()) return
+    if (!globalComposables || Object.keys(globalComposables).length === 0) {
+        await ensureComposables()
+    }
 
     const signature = makeModuleSignature(code, filesList, dependencies, version)
 
@@ -807,13 +894,11 @@ export const useModuleCompiler = () => {
             return
         }
 
+        if (!globalComposables || Object.keys(globalComposables).length === 0) {
+            await ensureComposables()
+        }
         if (!globalComposables) {
-            compileError.value = 'Composables not initialized'
-            compileErrorDetails.value = {
-                message: 'Composables not initialized', stack: '', line: null, column: null,
-                fileName: 'dynamic.vue', codeContext: ''
-            }
-            return
+            globalComposables = {}
         }
 
         const id = moduleId || 'anon'

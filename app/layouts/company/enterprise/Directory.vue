@@ -1,160 +1,48 @@
 <!-- components/directory/Directory.vue -->
 <script lang="ts" setup>
-import {ref, computed, watch, onMounted, onBeforeUnmount} from 'vue'
-import {useAppStore} from '~~/stores/appStore'
-import {buildAuthHeaders} from '~~/server/utils/auth/authContext'
-import {useDirectoryInterpolator} from '~/composables/useDirectoryInterpolator'
-import {useLogger} from '~/composables/useLogger'
-import {useNotifications} from '~/composables/useNotifications'
-
-type FieldType = 'text' | 'number' | 'date' | 'boolean' | 'select' | 'file' | 'link'
-
-interface FieldOption {
-  label: string
-  value: string | number
-}
-
-interface FieldSchema {
-  key: string
-  label: string
-  placeholder?: string
-  required?: boolean
-  type?: FieldType
-  options?: FieldOption[]
-  span?: 1 | 2
-}
-
-interface DirectoryMeta {
-  label: string
-  value: string
-  sticker: string
-  codeLabel: string
-  codePlaceholder: string
-  titleLabel: string
-  titlePlaceholder: string
-  groupByKey?: string
-  fields: FieldSchema[]
-  isCustom?: boolean
-}
-
-interface DepartmentItem {
-  _id?: string
-  key: string
-  name: string
-  description?: string
-}
-
-interface DirectoryItem {
-  _id: string
-  code: string
-  title: string
-  description?: string
-  parentId?: string | null
-  attributes: Record<string, any>
-  createdAt?: string
-  updatedAt?: string
-}
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { useAppStore } from '~~/stores/appStore'
+import { useDirectoryStore } from '~~/stores/directoryStore'
+import { useLogger } from '~/composables/useLogger'
+import { useNotifications } from '~/composables/useNotifications'
+import PluginSlot from '~/components/plugins/PluginSlot.vue'
+import {
+  BASE_DIRECTORY_CONFIG,
+  displayValue,
+  errorMessage,
+  formatDate,
+  formatUrl,
+  getAttrValue,
+  getInitials,
+  getItemImage as resolveItemImage,
+  isImageValue,
+  normalizeKey,
+  normalizeSlug,
+  type DepartmentItem,
+  type DirectoryItem,
+  type DirectoryMeta,
+  type FieldOption,
+  type FieldSchema
+} from '~/utils/directory/helpers'
 
 const props = defineProps<{
   enterpriseId?: string
   windowId?: string
+  directoryType?: string
+  directorySearch?: string
 }>()
 
 const appStore = useAppStore()
-const interpolator = useDirectoryInterpolator()
-const {addNotification} = useNotifications('Справочники')
-const {addLog} = useLogger('Справочники')
+const directoryStore = useDirectoryStore()
+const { addNotification } = useNotifications('Справочники')
+const { addLog } = useLogger('Справочники')
 
 /* -------------------------------------------------------------------------- */
-/* CONSTANTS                                                                  */
+/* STATE (данные берутся из directoryStore, здесь только UI-состояние)       */
 /* -------------------------------------------------------------------------- */
-
-const BASE_CONFIG: Record<string, DirectoryMeta> = {
-  departments: {
-    label: 'Сотрудники',
-    value: 'departments',
-    sticker: 'departments',
-    codeLabel: 'Табельный номер / ID',
-    codePlaceholder: 'EMP-001',
-    titleLabel: 'ФИО сотрудника',
-    titlePlaceholder: 'Иванов Иван Иванович',
-    groupByKey: 'department',
-    fields: [
-      {key: 'avatar', label: 'Фотография', type: 'file'},
-      {key: 'department', label: 'Отдел', type: 'select', options: []},
-      {key: 'role', label: 'Должность', placeholder: 'Ведущий инженер'},
-      {key: 'phone', label: 'Телефон', placeholder: '+7 (999) 000-00-00'},
-      {key: 'birthDate', label: 'Дата рождения', type: 'date'},
-      {key: 'isProbation', label: 'Испытательный срок', type: 'boolean'}
-    ]
-  },
-  counterparties: {
-    label: 'Контрагенты',
-    value: 'counterparties',
-    sticker: 'counterparties',
-    codeLabel: 'ИНН',
-    codePlaceholder: '7701234567',
-    titleLabel: 'Наименование / ФИО',
-    titlePlaceholder: 'ООО «Компания»',
-    fields: [
-      {key: 'logo', label: 'Логотип / Документ', type: 'file'},
-      {key: 'website', label: 'Веб-сайт', type: 'link', placeholder: 'https://example.com'},
-      {key: 'kpp', label: 'КПП', placeholder: '770101001'},
-      {key: 'phone', label: 'Телефон', placeholder: '+7...'},
-      {key: 'isVerified', label: 'Проверен', type: 'boolean'}
-    ]
-  },
-  bank_accounts: {
-    label: 'Банковские счета',
-    value: 'bank_accounts',
-    sticker: 'bank',
-    codeLabel: 'БИК банка',
-    codePlaceholder: '044525225',
-    titleLabel: 'Наименование банка',
-    titlePlaceholder: 'Название банка',
-    fields: [
-      {key: 'accountNumber', label: 'Расчётный счёт', required: true},
-      {key: 'isMain', label: 'Основной счёт', type: 'boolean'}
-    ]
-  },
-  nomenclature: {
-    label: 'Номенклатура',
-    value: 'nomenclature',
-    sticker: 'nomenclature',
-    codeLabel: 'Артикул / SKU',
-    codePlaceholder: 'ART-001',
-    titleLabel: 'Наименование',
-    titlePlaceholder: 'Товар или услуга',
-    fields: [
-      {key: 'photo', label: 'Изображение товара', type: 'file'},
-      {key: 'productUrl', label: 'Ссылка на товар', type: 'link', placeholder: 'https://...'},
-      {key: 'unit', label: 'Единица измерения', placeholder: 'шт.', required: true},
-      {key: 'inStock', label: 'В наличии', type: 'boolean'}
-    ]
-  },
-  glossary: {
-    label: 'Глоссарий',
-    value: 'glossary',
-    sticker: 'glossary',
-    codeLabel: 'Аббревиатура',
-    codePlaceholder: 'SLA',
-    titleLabel: 'Термин',
-    titlePlaceholder: 'Service Level Agreement',
-    fields: [
-      {key: 'sourceUrl', label: 'Источник / Справка', type: 'link', placeholder: 'https://wiki.org/...'}
-    ]
-  }
-}
 
 const currentType = ref('departments')
-const loadedDefinitions = ref<any[]>([])
-const departments = ref<DepartmentItem[]>([])
-const items = ref<DirectoryItem[]>([])
-const allEmployeesList = ref<DirectoryItem[]>([])
-
-const loading = ref(false)
 const saving = ref(false)
-const departmentsLoading = ref(false)
 const searchQuery = ref('')
 const selectedItem = ref<DirectoryItem | null>(null)
 const selectedSectionFilter = ref('all')
@@ -173,11 +61,11 @@ const editingDefinitionSlug = ref<string | null>(null)
 const definitionSaving = ref(false)
 
 const isAddDeptModalOpen = ref(false)
+const editingDeptKey = ref<string | null>(null)
 const deleteDeptModalOpen = ref(false)
 const deptPeopleModalOpen = ref(false)
 const deptToDelete = ref<DepartmentItem | null>(null)
 const viewingDept = ref<DepartmentItem | null>(null)
-const deptEmployees = ref<DirectoryItem[]>([])
 const deletingDeptLoading = ref(false)
 
 const newDeptForm = ref({
@@ -203,7 +91,90 @@ const itemForm = ref({
   attributes: {} as Record<string, any>
 })
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
+/* -------------------------------------------------------------------------- */
+/* COMPUTED & STORE BINDINGS                                                  */
+/* -------------------------------------------------------------------------- */
+
+const allDepartments = computed(() => directoryStore.allDepartments)
+const departmentOptions = computed(() => directoryStore.departmentOptions)
+const allConfigs = computed(() => directoryStore.allConfigs)
+const directoryTypes = computed(() => directoryStore.directoryTypes)
+const departmentsLoading = computed(() => directoryStore.loadingDepartments)
+
+const currentMeta = computed<DirectoryMeta>(() =>
+  allConfigs.value[currentType.value] || allConfigs.value.departments || BASE_DIRECTORY_CONFIG.departments!
+)
+const isEmployeeDirectory = computed(() => currentType.value === 'departments')
+const items = computed<DirectoryItem[]>(() => directoryStore.getItems(currentType.value))
+const loading = computed(() => directoryStore.isSlugLoading(currentType.value) && items.value.length === 0)
+
+const deptEmployees = computed(() => directoryStore.getEmployeesByDepartment(viewingDept.value))
+const selectedDepartmentCount = computed(() =>
+  viewingDept.value ? directoryStore.getDepartmentHeadcount(viewingDept.value) : 0
+)
+
+const visibleFields = computed(() =>
+  currentMeta.value.fields.filter(field =>
+    !(isEmployeeDirectory.value && field.key === 'department')
+  )
+)
+
+const filteredItems = computed(() => {
+  let result = [...items.value]
+
+  if (selectedSectionFilter.value !== 'all' && currentMeta.value.groupByKey) {
+    result = result.filter(item =>
+      String(item.attributes?.[currentMeta.value.groupByKey!] || 'Общее') === selectedSectionFilter.value
+    )
+  }
+
+  const query = searchQuery.value.trim().toLocaleLowerCase('ru')
+  if (query) {
+    result = result.filter(item => {
+      const values = [
+        item.title,
+        item.code,
+        item.description,
+        ...Object.values(item.attributes || {})
+      ]
+      return values.some(val =>
+        String(val ?? '').toLocaleLowerCase('ru').includes(query)
+      )
+    })
+  }
+
+  if (sortMode.value === 'title') {
+    result.sort((a, b) => a.title.localeCompare(b.title, 'ru'))
+  } else if (sortMode.value === 'newest') {
+    result.sort((a, b) =>
+      new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+    )
+  } else {
+    result.sort((a, b) =>
+      new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+    )
+  }
+
+  return result
+})
+
+const availableSectionTabs = computed(() => {
+  const key = currentMeta.value.groupByKey
+  if (!key) return []
+
+  return [...new Set(items.value.map(item =>
+    String(item.attributes?.[key] || 'Общее')
+  ))].sort((a, b) => a.localeCompare(b, 'ru'))
+})
+
+const totalEmployees = computed(() => directoryStore.employees.length)
+const customDirectoryCount = computed(() =>
+  Object.values(allConfigs.value).filter(d => d.isCustom).length
+)
+const directoryCounts = computed(() => ({
+  total: items.value.length,
+  filtered: filteredItems.value.length
+}))
 
 /* -------------------------------------------------------------------------- */
 /* HELPERS                                                                    */
@@ -213,11 +184,9 @@ function getEntId(): string {
   if (props.enterpriseId) return String(props.enterpriseId)
   const storeId = appStore.getEnterpriseId?.()
   if (storeId) return String(storeId)
-
   if (typeof localStorage === 'undefined') return ''
   const raw = localStorage.getItem('currentEnterprise')
   if (!raw) return ''
-
   try {
     const parsed = JSON.parse(raw)
     return String(parsed?._id || parsed?.id || parsed?.enterpriseId || '')
@@ -226,129 +195,22 @@ function getEntId(): string {
   }
 }
 
-// Заголовки для авторизованных запросов
-function getReqHeaders() {
-  const entId = getEntId()
-  const headers = buildAuthHeaders(appStore.currentUser?._id)
-  if (entId) {
-    headers['x-enterprise-id'] = entId
-  }
-  return headers
-}
-
-function transliterate(value: string): string {
-  const dictionary: Record<string, string> = {
-    а: 'a', б: 'b', в: 'v', г: 'g', д: 'd',
-    е: 'e', ё: 'yo', ж: 'zh', з: 'z', и: 'i',
-    й: 'y', к: 'k', л: 'l', м: 'm', н: 'n',
-    о: 'o', п: 'p', р: 'r', с: 's', т: 't',
-    у: 'u', ф: 'f', х: 'h', ц: 'ts', ч: 'ch',
-    ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '',
-    э: 'e', ю: 'yu', я: 'ya'
-  }
-
-  return value
-      .toLowerCase()
-      .split('')
-      .map(char => dictionary[char] ?? char)
-      .join('')
-      .replace(/[^a-z0-9]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .replace(/_+/g, '_')
-}
-
-function normalizeSlug(value: string): string {
-  return transliterate(value.trim()).replace(/_+/g, '_')
-}
-
-function normalizeKey(value: string): string {
-  return transliterate(value.trim()).replace(/^_+|_+$/g, '')
-}
-
-function errorMessage(error: any, fallback: string): string {
-  return error?.data?.message ||
-      error?.response?._data?.message ||
-      error?.message ||
-      fallback
-}
-
 function notifyError(error: any, fallback: string) {
   addNotification('error', errorMessage(error, fallback))
 }
 
-function invalidate(slug?: string) {
-  interpolator.invalidateCache(slug)
-}
-
-function getInitials(value: string): string {
-  const parts = String(value || '').trim().split(/\s+/).filter(Boolean)
-  if (!parts.length) return '?'
-  return parts.slice(0, 2).map(part => part[0].toUpperCase()).join('')
-}
-
-function formatDate(value: any): string {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return String(value)
-
-  return new Intl.DateTimeFormat('ru-RU', {
-    day: '2-digit',
-    month: 'long',
-    year: 'numeric'
-  }).format(date)
-}
-
-function isImageValue(val: any): boolean {
-  if (typeof val !== 'string') return false
-  return val.startsWith('data:image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(val)
-}
-
 function getItemImage(item: DirectoryItem | null | undefined): string | null {
-  if (!item?.attributes) return null
-  const attrs = item.attributes
-
-  const standard = attrs.photo || attrs.avatar || attrs.logo || attrs.image || attrs.cover
-  if (isImageValue(standard)) return standard
-
-  for (const field of currentMeta.value.fields) {
-    if (field.type === 'file' && isImageValue(attrs[field.key])) {
-      return attrs[field.key]
-    }
-  }
-
-  for (const val of Object.values(attrs)) {
-    if (isImageValue(val)) return String(val)
-  }
-
-  return null
+  return resolveItemImage(item, currentMeta.value.fields)
 }
 
-function formatUrl(url: any): string {
-  if (!url || typeof url !== 'string') return ''
-  return url.startsWith('http://') || url.startsWith('https://') ? url : `https://${url}`
+function getDepartmentHeadcount(dept: DepartmentItem | null | undefined): number {
+  return directoryStore.getDepartmentHeadcount(dept)
 }
 
-function displayValue(value: any, field?: FieldSchema): string {
-  if (value === null || value === undefined || value === '') return '—'
-  if (field?.type === 'boolean') return value ? 'Да' : 'Нет'
-  if (field?.type === 'date') return formatDate(value)
-  if (field?.type === 'file') {
-    if (typeof value === 'string' && value.startsWith('data:')) {
-      return 'Прикреплённый файл'
-    }
-    return String(value)
+function syncSelectedItem() {
+  if (selectedItem.value) {
+    selectedItem.value = items.value.find(item => item._id === selectedItem.value?._id) || null
   }
-  if (field?.type === 'link') {
-    return String(value)
-  }
-
-  if (field?.type === 'select') {
-    const option = field.options?.find(opt => String(opt.value) === String(value))
-    return option?.label || String(value)
-  }
-
-  if (typeof value === 'object') return JSON.stringify(value)
-  return String(value)
 }
 
 function handleFileUpload(e: Event, key: string) {
@@ -373,209 +235,32 @@ function removeFile(key: string) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* COMPUTED & CONFIG RESOLUTION                                               */
+/* ACTIONS                                                                    */
 /* -------------------------------------------------------------------------- */
-
-const departmentOptions = computed(() =>
-    departments.value.map(dept => ({
-      label: dept.name,
-      value: dept.name
-    }))
-)
-
-// Собираем полную конфигурацию всех справочников (базовые + кастомные)
-// При этом данные из БД ПЕРЕКРЫВАЮТ дефолтные поля BASE_CONFIG
-const allConfigs = computed<Record<string, DirectoryMeta>>(() => {
-  const result: Record<string, DirectoryMeta> = {}
-
-  // 1. Сначала кладем базовые
-  for (const [slug, baseMeta] of Object.entries(BASE_CONFIG)) {
-    result[slug] = {
-      ...baseMeta,
-      fields: baseMeta.fields.map(f => f.key === 'department' ? {...f, options: departmentOptions.value} : {...f})
-    }
-  }
-
-  // 2. Накладываем всё, что сохранено в БД (включая обновленные базовые справочники!)
-  for (const def of loadedDefinitions.value) {
-    const slug = def.slug
-    const base = BASE_CONFIG[slug]
-
-    const fields = (def.fields || []).map((f: any) => {
-      const fieldObj: FieldSchema = {
-        key: f.key,
-        label: f.label,
-        type: f.type || 'text',
-        required: Boolean(f.required),
-        placeholder: f.placeholder || '',
-        span: Number(f.span) === 2 ? 2 : 1,
-        options: f.key === 'department' ? departmentOptions.value : (f.options || [])
-      }
-      return fieldObj
-    })
-
-    result[slug] = {
-      label: def.title || base?.label || slug,
-      value: slug,
-      sticker: base?.sticker || def.icon || 'folder',
-      codeLabel: def.codeLabel || base?.codeLabel || 'Код / ID',
-      codePlaceholder: base?.codePlaceholder || '001',
-      titleLabel: def.titleLabel || base?.titleLabel || 'Наименование',
-      titlePlaceholder: base?.titlePlaceholder || 'Введите значение',
-      groupByKey: def.groupByKey ?? base?.groupByKey,
-      fields,
-      isCustom: !base
-    }
-  }
-
-  return result
-})
-
-const currentMeta = computed(() =>
-    allConfigs.value[currentType.value] || allConfigs.value.departments
-)
-
-const directoryTypes = computed(() => Object.values(allConfigs.value))
-const isEmployeeDirectory = computed(() => currentType.value === 'departments')
-
-const visibleFields = computed(() =>
-    currentMeta.value.fields.filter(field =>
-        !(isEmployeeDirectory.value && field.key === 'department')
-    )
-)
-
-const filteredItems = computed(() => {
-  let result = [...items.value]
-
-  if (selectedSectionFilter.value !== 'all' && currentMeta.value.groupByKey) {
-    result = result.filter(item =>
-        String(item.attributes?.[currentMeta.value.groupByKey!] || 'Общее') === selectedSectionFilter.value
-    )
-  }
-
-  const query = searchQuery.value.trim().toLocaleLowerCase('ru')
-  if (query) {
-    result = result.filter(item => {
-      const values = [
-        item.title,
-        item.code,
-        item.description,
-        ...Object.values(item.attributes || {})
-      ]
-      return values.some(val =>
-          String(val ?? '').toLocaleLowerCase('ru').includes(query)
-      )
-    })
-  }
-
-  if (sortMode.value === 'title') {
-    result.sort((a, b) => a.title.localeCompare(b.title, 'ru'))
-  } else if (sortMode.value === 'newest') {
-    result.sort((a, b) =>
-        new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-    )
-  } else {
-    result.sort((a, b) =>
-        new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
-    )
-  }
-
-  return result
-})
-
-const availableSectionTabs = computed(() => {
-  const key = currentMeta.value.groupByKey
-  if (!key) return []
-
-  return [...new Set(items.value.map(item =>
-      String(item.attributes?.[key] || 'Общее')
-  ))].sort((a, b) => a.localeCompare(b, 'ru'))
-})
-
-const totalEmployees = computed(() => allEmployeesList.value.length)
-const selectedDepartmentCount = computed(() =>
-    viewingDept.value ? getDepartmentHeadcount(viewingDept.value) : 0
-)
-const customDirectoryCount = computed(() =>
-    Object.values(allConfigs.value).filter(d => d.isCustom).length
-)
-const directoryCounts = computed(() => ({
-  total: items.value.length,
-  filtered: filteredItems.value.length
-}))
-
-/* -------------------------------------------------------------------------- */
-/* API CALLS & ACTIONS                                                        */
-/* -------------------------------------------------------------------------- */
-
-async function loadDepartments() {
-  const enterpriseId = getEntId()
-  if (!enterpriseId) return
-
-  departmentsLoading.value = true
-  try {
-    const result = await $fetch<DepartmentItem[]>('/api/directory/departments', {
-      headers: getReqHeaders(),
-      query: {enterpriseId}
-    })
-    departments.value = Array.isArray(result)
-        ? result.filter(item => item && (item.key || item.name))
-        : []
-  } catch (error: any) {
-    departments.value = []
-    addLog('error', `Ошибка загрузки отделов: ${errorMessage(error, 'Неизвестная ошибка')}`)
-  } finally {
-    departmentsLoading.value = false
-  }
-}
-
-async function loadAllEmployees() {
-  const enterpriseId = getEntId()
-  if (!enterpriseId) return
-
-  try {
-    const result = await $fetch<DirectoryItem[]>('/api/directory/items', {
-      headers: getReqHeaders(),
-      query: {enterpriseId, directorySlug: 'departments'}
-    })
-    allEmployeesList.value = Array.isArray(result) ? result : []
-  } catch (error: any) {
-    addLog('warning', `Не удалось загрузить сотрудников: ${errorMessage(error, 'Ошибка')}`)
-  }
-}
-
-function getDepartmentHeadcount(dept: DepartmentItem | null | undefined): number {
-  if (!dept) return 0
-  const key = String(dept.key || '').trim().toLowerCase()
-  const name = String(dept.name || '').trim().toLowerCase()
-
-  return allEmployeesList.value.filter(employee => {
-    const attrs = employee.attributes || {}
-    const empKey = String(attrs.departmentKey || (employee as any).departmentKey || '').trim().toLowerCase()
-    const empDept = String(attrs.department || '').trim().toLowerCase()
-
-    return (empKey && empKey === key) || (empDept && empDept === name)
-  }).length
-}
 
 function inspectDepartmentPeople(dept: DepartmentItem) {
   viewingDept.value = dept
-  deptEmployees.value = allEmployeesList.value.filter(employee => {
-    const attrs = employee.attributes || {}
-    return (
-        String(attrs.departmentKey || '').toLowerCase() === String(dept.key || '').toLowerCase() ||
-        String(attrs.department || '').toLowerCase() === String(dept.name || '').toLowerCase()
-    )
-  })
   deptPeopleModalOpen.value = true
 }
 
 function openAddDepartmentModal() {
-  newDeptForm.value = {key: '', name: '', description: ''}
+  editingDeptKey.value = null
+  newDeptForm.value = { key: '', name: '', description: '' }
   isAddDeptModalOpen.value = true
 }
 
-async function saveNewDepartment() {
+function openEditDepartmentModal(dept: DepartmentItem) {
+  editingDeptKey.value = dept.key
+  newDeptForm.value = {
+    key: dept.key,
+    name: dept.name,
+    description: dept.description || ''
+  }
+  deptPeopleModalOpen.value = false
+  isAddDeptModalOpen.value = true
+}
+
+async function saveDepartment() {
   const name = newDeptForm.value.name.trim()
   if (!name) {
     addNotification('warning', 'Укажите название отдела')
@@ -588,44 +273,41 @@ async function saveNewDepartment() {
     return
   }
 
-  const duplicate = departments.value.some(dept =>
-      dept.key.toLowerCase() === key ||
-      dept.name.toLowerCase() === name.toLowerCase()
-  )
+  const editing = Boolean(editingDeptKey.value)
+  const currentKey = editingDeptKey.value
+
+  const duplicate = directoryStore.departments.some(dept => {
+    if (editing && dept.key === currentKey) return false
+    return dept.key.toLowerCase() === key || dept.name.toLowerCase() === name.toLowerCase()
+  })
   if (duplicate) {
     addNotification('warning', 'Отдел с таким названием или ключом уже существует')
     return
   }
 
-  const enterpriseId = getEntId()
-  if (!enterpriseId) {
+  if (!getEntId()) {
     addNotification('error', 'Не определено предприятие')
     return
   }
 
   try {
-    const saved = await $fetch<DepartmentItem>('/api/directory/departments', {
-      method: 'POST',
-      headers: getReqHeaders(),
-      body: {
-        enterpriseId,
-        key,
-        name,
-        description: newDeptForm.value.description.trim()
-      }
-    })
+    const desc = newDeptForm.value.description.trim()
+    await directoryStore.saveDepartment({ key, name, description: desc }, currentKey)
 
-    departments.value.push(saved || {
-      key,
-      name,
-      description: newDeptForm.value.description
-    })
+    if (editing && viewingDept.value?.key === currentKey) {
+      viewingDept.value = { ...viewingDept.value, key, name, description: desc }
+    } else if (!editing && itemModalOpen.value && isEmployeeDirectory.value) {
+      itemForm.value.attributes.department = key
+      itemForm.value.departmentKey = key
+      itemForm.value.attributes.departmentKey = key
+    }
 
     isAddDeptModalOpen.value = false
-    addNotification('success', `Отдел «${name}» создан`)
-    await loadAllEmployees()
+    editingDeptKey.value = null
+    syncSelectedItem()
+    addNotification('success', editing ? `Отдел «${name}» обновлён` : `Отдел «${name}» создан`)
   } catch (error: any) {
-    notifyError(error, 'Не удалось создать отдел')
+    notifyError(error, editing ? 'Не удалось обновить отдел' : 'Не удалось создать отдел')
   }
 }
 
@@ -637,19 +319,12 @@ function requestDeleteDepartment(dept: DepartmentItem) {
 async function confirmDeleteDepartment() {
   if (!deptToDelete.value) return
   const dept = deptToDelete.value
-  const enterpriseId = getEntId()
 
   deletingDeptLoading.value = true
   try {
-    await $fetch(`/api/directory/departments/${encodeURIComponent(dept.key)}`, {
-      method: 'DELETE',
-      headers: getReqHeaders(),
-      query: {enterpriseId}
-    })
+    await directoryStore.deleteDepartment(dept)
 
-    departments.value = departments.value.filter(item => item.key !== dept.key)
-
-    if (itemForm.value.attributes.department === dept.name) {
+    if (itemForm.value.attributes.department === dept.name || itemForm.value.attributes.department === dept.key) {
       itemForm.value.attributes.department = ''
       itemForm.value.departmentKey = ''
       itemForm.value.attributes.departmentKey = ''
@@ -658,31 +333,12 @@ async function confirmDeleteDepartment() {
     deleteDeptModalOpen.value = false
     deptPeopleModalOpen.value = false
     deptToDelete.value = null
-
+    syncSelectedItem()
     addNotification('success', `Отдел «${dept.name}» удалён`)
-    await Promise.all([
-      loadAllEmployees(),
-      currentType.value === 'departments' ? loadItems() : Promise.resolve()
-    ])
   } catch (error: any) {
     notifyError(error, 'Не удалось удалить отдел')
   } finally {
     deletingDeptLoading.value = false
-  }
-}
-
-async function loadDefinitions() {
-  const enterpriseId = getEntId()
-  if (!enterpriseId) return
-
-  try {
-    const res = await $fetch<any[]>('/api/directory/definitions', {
-      headers: getReqHeaders(),
-      query: {enterpriseId}
-    })
-    loadedDefinitions.value = Array.isArray(res) ? res : []
-  } catch (error: any) {
-    addLog('error', `Ошибка загрузки определений: ${errorMessage(error, 'Ошибка')}`)
   }
 }
 
@@ -695,9 +351,9 @@ function openCreateDirectoryModal() {
     codeLabel: 'Код / ID',
     titleLabel: 'Наименование',
     fields: [
-      {key: 'phone', label: 'Телефон', type: 'text', span: 1},
-      {key: 'website', label: 'Ссылка на ресурс', type: 'link', span: 1},
-      {key: 'photo', label: 'Фотография', type: 'file', span: 1}
+      { key: 'phone', label: 'Телефон', type: 'text', span: 1 },
+      { key: 'website', label: 'Ссылка на ресурс', type: 'link', span: 1 },
+      { key: 'photo', label: 'Фотография', type: 'file', span: 1 }
     ]
   }
   createDirModalOpen.value = true
@@ -706,7 +362,7 @@ function openCreateDirectoryModal() {
 function openEditDefinition() {
   const currentSlug = currentType.value
   const config = currentMeta.value
-  const def = loadedDefinitions.value.find(d => d.slug === currentSlug)
+  const def = directoryStore.definitions.find(d => d.slug === currentSlug)
 
   editingDefinitionSlug.value = currentSlug
   newDirForm.value = {
@@ -722,20 +378,16 @@ function openEditDefinition() {
       required: Boolean(field.required),
       placeholder: field.placeholder || '',
       span: field.span === 2 ? 2 : 1,
-      options: field.options ? JSON.parse(JSON.stringify(field.options)) : []
+      options: field.type === 'select'
+        ? JSON.parse(JSON.stringify(getFieldOptions(field)))
+        : (field.options ? JSON.parse(JSON.stringify(field.options)) : [])
     }))
   }
   createDirModalOpen.value = true
 }
 
 function addCustomField() {
-  newDirForm.value.fields.push({
-    key: '',
-    label: '',
-    type: 'text',
-    required: false,
-    span: 1
-  })
+  newDirForm.value.fields.push({ key: '', label: '', type: 'text', required: false, span: 1 })
 }
 
 function removeCustomField(index: number) {
@@ -748,7 +400,10 @@ function normalizeFields(): FieldSchema[] | null {
 
   for (const field of newDirForm.value.fields) {
     const label = String(field.label || '').trim()
-    const key = normalizeKey(field.key || label)
+    const rawKey = String(field.key || '').trim()
+    const key = /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(rawKey)
+      ? rawKey
+      : normalizeKey(rawKey || label)
 
     if (!label) {
       addNotification('warning', 'У каждой колонки должно быть название')
@@ -768,13 +423,27 @@ function normalizeFields(): FieldSchema[] | null {
     }
 
     keys.add(key)
+
+    const cleanedOptions = field.type === 'select' && Array.isArray(field.options)
+      ? field.options
+          .map((opt: any) => {
+            const optLabel = String(opt.label || '').trim()
+            const rawVal = String(opt.value || '').trim() || optLabel
+            const optValue = key === 'department' ? normalizeKey(rawVal || optLabel) : rawVal
+            return { label: optLabel, value: optValue }
+          })
+          .filter((opt: any) => opt.label)
+      : undefined
+
     fields.push({
       ...field,
       key,
       label,
       type: field.type || 'text',
       span: field.span === 2 ? 2 : 1,
-      required: Boolean(field.required)
+      required: Boolean(field.required),
+      placeholder: field.placeholder || '',
+      options: cleanedOptions
     })
   }
 
@@ -783,7 +452,8 @@ function normalizeFields(): FieldSchema[] | null {
 
 async function saveNewDirectory() {
   const title = newDirForm.value.title.trim()
-  const slug = normalizeSlug(newDirForm.value.slug || title)
+  const editingSlug = editingDefinitionSlug.value
+  const slug = editingSlug || normalizeSlug(newDirForm.value.slug || title)
 
   if (!title) {
     addNotification('warning', 'Укажите название справочника')
@@ -797,43 +467,36 @@ async function saveNewDirectory() {
   const fields = normalizeFields()
   if (!fields) return
 
-  const enterpriseId = getEntId()
-  if (!enterpriseId) {
+  if (!getEntId()) {
     addNotification('error', 'Не определено предприятие')
     return
   }
 
   const aliases = new Set(
-      newDirForm.value.aliases
-          .split(',')
-          .map(val => val.trim().toLowerCase())
-          .filter(Boolean)
+    newDirForm.value.aliases
+      .split(',')
+      .map(val => val.trim().toLowerCase())
+      .filter(Boolean)
   )
   aliases.add(title.toLowerCase())
   aliases.add(slug.toLowerCase())
 
   definitionSaving.value = true
   try {
-    await $fetch('/api/directory/definitions', {
-      method: 'POST',
-      headers: getReqHeaders(),
-      query: {enterpriseId},
-      body: {
-        enterpriseId,
+    await directoryStore.saveDefinition(
+      {
         slug,
         title,
         aliases: Array.from(aliases),
         codeLabel: newDirForm.value.codeLabel.trim() || 'Код / ID',
         titleLabel: newDirForm.value.titleLabel.trim() || 'Наименование',
         fields
-      }
-    })
-
-    await loadDefinitions()
-    invalidate(slug)
-
+      },
+      editingSlug
+    )
     currentType.value = slug
     createDirModalOpen.value = false
+    editingDefinitionSlug.value = null
     addNotification('success', `Справочник «${title}» сохранён`)
   } catch (error: any) {
     notifyError(error, 'Не удалось сохранить справочник')
@@ -845,43 +508,11 @@ async function saveNewDirectory() {
 function initAttributesDefaults(): Record<string, any> {
   const attributes: Record<string, any> = {}
   for (const field of currentMeta.value.fields) {
-    if (field.type === 'boolean') {
-      attributes[field.key] = false
-    } else if (field.type === 'select') {
-      attributes[field.key] = field.options?.[0]?.value ?? ''
-    } else {
-      attributes[field.key] = ''
-    }
+    if (field.type === 'boolean') attributes[field.key] = false
+    else if (field.type === 'select') attributes[field.key] = field.options?.[0]?.value ?? ''
+    else attributes[field.key] = ''
   }
   return attributes
-}
-
-async function loadItems() {
-  const enterpriseId = getEntId()
-  if (!enterpriseId) return
-
-  loading.value = true
-  try {
-    const result = await $fetch<DirectoryItem[]>('/api/directory/items', {
-      headers: getReqHeaders(),
-      query: {
-        enterpriseId,
-        directorySlug: currentType.value,
-        search: searchQuery.value.trim() || undefined
-      }
-    })
-    items.value = Array.isArray(result) ? result : []
-
-    if (selectedItem.value) {
-      selectedItem.value =
-          items.value.find(item => item._id === selectedItem.value?._id) || null
-    }
-  } catch (error: any) {
-    items.value = []
-    notifyError(error, 'Не удалось загрузить записи')
-  } finally {
-    loading.value = false
-  }
 }
 
 function openCreateModal(section?: string) {
@@ -889,17 +520,21 @@ function openCreateModal(section?: string) {
   editingId.value = null
 
   const attributes = initAttributesDefaults()
+  let initialDeptKey = ''
   if (section && section !== 'all' && currentMeta.value.groupByKey) {
-    attributes[currentMeta.value.groupByKey] = section
+    if (isEmployeeDirectory.value) {
+      const matched = allDepartments.value.find(d =>
+        d.name.toLowerCase() === section.toLowerCase() ||
+        d.key.toLowerCase() === section.toLowerCase()
+      )
+      attributes[currentMeta.value.groupByKey] = matched ? matched.key : section
+      initialDeptKey = matched ? matched.key : ''
+    } else {
+      attributes[currentMeta.value.groupByKey] = section
+    }
   }
 
-  itemForm.value = {
-    code: '',
-    title: '',
-    description: '',
-    departmentKey: '',
-    attributes
-  }
+  itemForm.value = { code: '', title: '', description: '', departmentKey: initialDeptKey, attributes }
   itemModalOpen.value = true
 }
 
@@ -907,12 +542,40 @@ function openEditModal(item: DirectoryItem) {
   isEditing.value = true
   editingId.value = item._id
 
-  const deptKey = item.attributes?.departmentKey || (item as any).departmentKey || ''
+  const deptKey = item.attributes?.departmentKey || item.departmentKey || ''
   let deptName = item.attributes?.department || ''
-
   if (!deptName && deptKey) {
-    const found = departments.value.find(d => d.key === deptKey)
+    const found = allDepartments.value.find(d => d.key === deptKey)
     if (found) deptName = found.name
+  }
+
+  const attributes: Record<string, any> = {
+    ...initAttributesDefaults(),
+    ...(item.attributes || {}),
+    department: deptName,
+    departmentKey: deptKey
+  }
+  delete attributes.attributes
+  delete attributes.__v
+
+  for (const f of currentMeta.value.fields) {
+    const resolvedVal = getAttrValue(item.attributes, f.key)
+    if (resolvedVal !== undefined && (attributes[f.key] === undefined || attributes[f.key] === '')) {
+      attributes[f.key] = resolvedVal
+    }
+    if (f.type === 'select') {
+      const opts = getFieldOptions(f)
+      const curVal = attributes[f.key]
+      if (curVal !== undefined && curVal !== null && curVal !== '') {
+        const matchingOpt = opts.find(o =>
+          String(o.value).toLowerCase() === String(curVal).toLowerCase() ||
+          String(o.label).toLowerCase() === String(curVal).toLowerCase()
+        )
+        if (matchingOpt && matchingOpt.value !== undefined) {
+          attributes[f.key] = matchingOpt.value
+        }
+      }
+    }
   }
 
   itemForm.value = {
@@ -920,12 +583,7 @@ function openEditModal(item: DirectoryItem) {
     title: item.title || '',
     description: item.description || '',
     departmentKey: deptKey,
-    attributes: {
-      ...initAttributesDefaults(),
-      ...(item.attributes || {}),
-      department: deptName,
-      departmentKey: deptKey
-    }
+    attributes
   }
   itemModalOpen.value = true
 }
@@ -957,14 +615,19 @@ async function saveItem() {
     return
   }
 
-  const attributes = {...itemForm.value.attributes}
+  const attributes = { ...itemForm.value.attributes }
+  delete attributes.attributes
+  delete attributes.__v
+  const schemaKeys = new Set((currentMeta.value?.fields || []).map(f => f.key))
+  if (schemaKeys.has('birthDate') && !schemaKeys.has('birthdate')) delete attributes.birthdate
+  if (schemaKeys.has('isProbation') && !schemaKeys.has('isprobation')) delete attributes.isprobation
   let targetDeptKey = itemForm.value.departmentKey || attributes.departmentKey || ''
 
   if (isEmployeeDirectory.value) {
     if (attributes.department) {
-      const selectedDept = departments.value.find(item =>
-          item.name.toLowerCase() === String(attributes.department).toLowerCase() ||
-          item.key.toLowerCase() === String(attributes.department).toLowerCase()
+      const selectedDept = allDepartments.value.find(item =>
+        item.name.toLowerCase() === String(attributes.department).toLowerCase() ||
+        item.key.toLowerCase() === String(attributes.department).toLowerCase()
       )
       if (selectedDept) {
         targetDeptKey = selectedDept.key
@@ -990,32 +653,14 @@ async function saveItem() {
 
   saving.value = true
   try {
-    if (isEditing.value && editingId.value) {
-      await $fetch(`/api/directory/items/${encodeURIComponent(editingId.value)}`, {
-        method: 'PATCH',
-        headers: getReqHeaders(),
-        query: {enterpriseId},
-        body: payload
-      })
-    } else {
-      await $fetch('/api/directory/items', {
-        method: 'POST',
-        headers: getReqHeaders(),
-        query: {enterpriseId},
-        body: payload
-      })
-    }
-
+    await directoryStore.saveItem(
+      currentType.value,
+      payload,
+      isEditing.value ? editingId.value : null
+    )
     itemModalOpen.value = false
     selectedItem.value = null
-    invalidate(currentType.value)
-
     addNotification('success', isEditing.value ? 'Запись обновлена' : 'Запись создана')
-    await loadItems()
-
-    if (isEmployeeDirectory.value) {
-      await loadAllEmployees()
-    }
   } catch (error: any) {
     notifyError(error, 'Не удалось сохранить запись')
   } finally {
@@ -1031,30 +676,14 @@ function requestDelete(item: DirectoryItem) {
 async function confirmDelete() {
   if (!itemToDelete.value || deleting.value) return
   const item = itemToDelete.value
-  const enterpriseId = getEntId()
 
   deleting.value = true
   try {
-    await $fetch(`/api/directory/items/${encodeURIComponent(item._id)}`, {
-      method: 'DELETE',
-      headers: getReqHeaders(),
-      query: {enterpriseId, directorySlug: currentType.value}
-    })
-
-    if (selectedItem.value?._id === item._id) {
-      selectedItem.value = null
-    }
-
+    await directoryStore.deleteItem(currentType.value, item._id)
+    if (selectedItem.value?._id === item._id) selectedItem.value = null
     deleteModalOpen.value = false
     itemToDelete.value = null
-    invalidate(currentType.value)
-
     addNotification('success', 'Запись удалена')
-    await loadItems()
-
-    if (isEmployeeDirectory.value) {
-      await loadAllEmployees()
-    }
   } catch (error: any) {
     notifyError(error, 'Не удалось удалить запись')
   } finally {
@@ -1064,16 +693,44 @@ async function confirmDelete() {
 
 function getFieldOptions(field: FieldSchema): FieldOption[] {
   if (field.key === 'department') return departmentOptions.value
-  return field.options || []
+
+  const baseOpts = Array.isArray(field.options) ? field.options : []
+  const result: FieldOption[] = []
+  const seenValues = new Set<string>()
+  const seenLabels = new Set<string>()
+
+  const pushOpt = (label: string, value: string | number) => {
+    const cleanLabel = String(label || '').trim()
+    const cleanVal = String(value ?? '').trim()
+    if (!cleanLabel && !cleanVal) return
+    const lbl = cleanLabel || cleanVal
+    const val = cleanVal || cleanLabel
+    if (seenValues.has(val.toLowerCase()) || seenLabels.has(lbl.toLowerCase())) return
+    seenValues.add(val.toLowerCase())
+    seenLabels.add(lbl.toLowerCase())
+    result.push({ label: lbl, value: val })
+  }
+
+  for (const opt of baseOpts) pushOpt(opt.label, opt.value)
+
+  const sourceItems = isEmployeeDirectory.value ? directoryStore.employees : items.value
+  for (const item of sourceItems) {
+    const rawVal = item.attributes?.[field.key] ?? (item as any)[field.key]
+    const strVal = String(rawVal ?? '').trim()
+    if (!strVal || strVal === '—' || strVal === 'Без должности' || strVal === 'Без отдела') continue
+    pushOpt(strVal, strVal)
+  }
+
+  const curVal = String(itemForm.value.attributes?.[field.key] ?? '').trim()
+  if (curVal) pushOpt(curVal, curVal)
+
+  return result
 }
 
 function addSelectOption(field: FieldSchema) {
   if (!field.options) field.options = []
   const index = field.options.length + 1
-  field.options.push({
-    label: `Вариант ${index}`,
-    value: `option_${index}`
-  })
+  field.options.push({ label: `Вариант ${index}`, value: `option_${index}` })
 }
 
 function removeSelectOption(field: FieldSchema, index: number) {
@@ -1081,50 +738,89 @@ function removeSelectOption(field: FieldSchema, index: number) {
 }
 
 watch(
-    () => itemForm.value.attributes.department,
-    value => {
-      if (!value) {
-        itemForm.value.departmentKey = ''
-        itemForm.value.attributes.departmentKey = ''
-        return
-      }
-      const department = departments.value.find(item =>
-          item.name.toLowerCase() === String(value).toLowerCase() ||
-          item.key.toLowerCase() === String(value).toLowerCase()
-      )
-      if (department) {
-        itemForm.value.departmentKey = department.key
-        itemForm.value.attributes.departmentKey = department.key
-      }
+  () => itemForm.value.attributes.department,
+  value => {
+    if (!value) {
+      itemForm.value.departmentKey = ''
+      itemForm.value.attributes.departmentKey = ''
+      return
     }
+    const department = allDepartments.value.find(item =>
+      item.name.toLowerCase() === String(value).toLowerCase() ||
+      item.key.toLowerCase() === String(value).toLowerCase()
+    )
+    if (department) {
+      itemForm.value.departmentKey = department.key
+      itemForm.value.attributes.departmentKey = department.key
+    }
+  }
 )
 
-watch(searchQuery, () => {
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    loadItems()
-  }, 250)
-})
-
-watch(currentType, async () => {
+watch(currentType, async (slug) => {
   selectedItem.value = null
   selectedSectionFilter.value = 'all'
   searchQuery.value = ''
-  await loadItems()
+  try {
+    await directoryStore.loadItems(slug, { enterpriseId: getEntId() })
+    syncSelectedItem()
+  } catch (error: any) {
+    notifyError(error, 'Не удалось загрузить записи')
+  }
 })
+
+watch(createDirModalOpen, (isOpen) => {
+  if (!isOpen) editingDefinitionSlug.value = null
+})
+
+async function reloadAllDirectoryData() {
+  const entId = getEntId()
+  if (!entId) return
+  try {
+    await directoryStore.refreshAll(currentType.value, entId)
+    syncSelectedItem()
+  } catch (error: any) {
+    addLog('error', `Ошибка обновления справочников: ${errorMessage(error, 'Неизвестная ошибка')}`)
+  }
+}
+
+function handleDirectoryExternalReload() {
+  void reloadAllDirectoryData()
+}
+
+watch(
+  () => [props.directoryType, props.directorySearch] as const,
+  async ([requestedType, requestedSearch]) => {
+    if (!requestedType || !allConfigs.value[requestedType]) return
+    currentType.value = requestedType
+    searchQuery.value = String(requestedSearch || '')
+    await directoryStore.loadItems(requestedType, { enterpriseId: getEntId() })
+  }
+)
 
 onMounted(async () => {
   addLog('info', 'Инициализация справочников MoloFlow')
-  await Promise.all([
-    loadDepartments(),
-    loadDefinitions(),
-    loadAllEmployees()
-  ])
-  await loadItems()
+  if (typeof window !== 'undefined') {
+    window.addEventListener('moloflow:directory-reload', handleDirectoryExternalReload)
+  }
+  const entId = getEntId()
+  try {
+    await directoryStore.ensureLoaded(currentType.value, entId)
+  } catch (error: any) {
+    addLog('error', `Ошибка загрузки справочников: ${errorMessage(error, 'Ошибка')}`)
+  }
+
+  const requestedType = String(props.directoryType || '').trim()
+  if (requestedType && allConfigs.value[requestedType]) {
+    currentType.value = requestedType
+    searchQuery.value = String(props.directorySearch || '')
+    await directoryStore.loadItems(requestedType, { enterpriseId: entId })
+  }
 })
 
 onBeforeUnmount(() => {
-  if (searchTimer) clearTimeout(searchTimer)
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('moloflow:directory-reload', handleDirectoryExternalReload)
+  }
 })
 </script>
 
@@ -1243,7 +939,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="stat-content">
               <span>Отделов</span>
-              <strong>{{ departments.length }}</strong>
+              <strong>{{ allDepartments.length }}</strong>
             </div>
           </div>
         </section>
@@ -1269,9 +965,9 @@ onBeforeUnmount(() => {
               <span>Загрузка отделов...</span>
             </div>
 
-            <div v-else-if="departments.length" class="department-chips">
+            <div v-else-if="allDepartments.length" class="department-chips">
               <UIMoloButton
-                  v-for="dept in departments"
+                  v-for="dept in allDepartments"
                   :key="dept.key"
                   class="action small"
                   @click="inspectDepartmentPeople(dept)"
@@ -1328,7 +1024,7 @@ onBeforeUnmount(() => {
                 class="action small transparent"
                 title="Обновить данные"
                 :disabled="loading"
-                @click="loadItems"
+                @click="reloadAllDirectoryData"
             >
               <UIMoloSticker name="refresh" :size="14"/>
             </UIMoloButton>
@@ -1424,7 +1120,6 @@ onBeforeUnmount(() => {
                 </td>
 
                 <td v-for="field in visibleFields.slice(0, 5)" :key="field.key">
-                  <!-- Ссылка (Link) -->
                   <div v-if="field.type === 'link'" class="link-table-cell">
                     <a
                         v-if="item.attributes?.[field.key]"
@@ -1440,18 +1135,17 @@ onBeforeUnmount(() => {
                     <span v-else class="cell-empty">—</span>
                   </div>
 
-                  <!-- Файл / Фото -->
                   <div v-else-if="field.type === 'file'" class="file-table-cell">
-                    <template v-if="item.attributes?.[field.key]">
+                    <template v-if="getAttrValue(item.attributes, field.key)">
                       <img
-                          v-if="isImageValue(item.attributes?.[field.key])"
-                          :src="item.attributes?.[field.key]"
+                          v-if="isImageValue(getAttrValue(item.attributes, field.key))"
+                          :src="getAttrValue(item.attributes, field.key)"
                           class="table-mini-thumb"
                           alt="preview"
                       />
                       <a
                           v-else
-                          :href="item.attributes?.[field.key]"
+                          :href="getAttrValue(item.attributes, field.key)"
                           download="file"
                           class="file-dl-link"
                           @click.stop
@@ -1466,13 +1160,13 @@ onBeforeUnmount(() => {
                   <span
                       v-else-if="field.type === 'boolean'"
                       class="boolean-tag"
-                      :class="{ positive: item.attributes?.[field.key] }"
+                      :class="{ positive: getAttrValue(item.attributes, field.key) }"
                   >
-                    {{ item.attributes?.[field.key] ? 'Да' : 'Нет' }}
+                    {{ getAttrValue(item.attributes, field.key) ? 'Да' : 'Нет' }}
                   </span>
 
                   <span v-else class="table-value">
-                    {{ displayValue(item.attributes?.[field.key], field) }}
+                    {{ displayValue(getAttrValue(item.attributes, field.key), field) }}
                   </span>
                 </td>
 
@@ -1537,33 +1231,31 @@ onBeforeUnmount(() => {
             <div v-for="field in currentMeta.fields" :key="field.key" class="detail-field">
               <span>{{ field.label }}</span>
 
-              <!-- Ссылка в карточке -->
               <div v-if="field.type === 'link'" class="detail-link-box">
                 <a
-                    v-if="selectedItem.attributes?.[field.key]"
-                    :href="formatUrl(selectedItem.attributes?.[field.key])"
+                    v-if="getAttrValue(selectedItem.attributes, field.key)"
+                    :href="formatUrl(getAttrValue(selectedItem.attributes, field.key))"
                     target="_blank"
                     rel="noopener noreferrer"
                     class="detail-url-link"
                 >
                   <UIMoloSticker name="link" :size="13"/>
-                  <span>{{ selectedItem.attributes?.[field.key] }}</span>
+                  <span>{{ getAttrValue(selectedItem.attributes, field.key) }}</span>
                 </a>
                 <span v-else class="cell-empty">—</span>
               </div>
 
-              <!-- Файл в карточке -->
               <div v-else-if="field.type === 'file'" class="detail-file-box">
-                <template v-if="selectedItem.attributes?.[field.key]">
+                <template v-if="getAttrValue(selectedItem.attributes, field.key)">
                   <img
-                      v-if="isImageValue(selectedItem.attributes?.[field.key])"
-                      :src="selectedItem.attributes?.[field.key]"
+                      v-if="isImageValue(getAttrValue(selectedItem.attributes, field.key))"
+                      :src="getAttrValue(selectedItem.attributes, field.key)"
                       class="detail-img-preview"
                       alt="Превью"
                   />
                   <div class="file-actions-row">
                     <a
-                        :href="selectedItem.attributes?.[field.key]"
+                        :href="getAttrValue(selectedItem.attributes, field.key)"
                         download="file"
                         class="download-btn-link"
                     >
@@ -1577,17 +1269,17 @@ onBeforeUnmount(() => {
 
               <strong v-else-if="field.key === 'link'">
                 <a
-                    :href="selectedItem.attributes?.[field.key]"
+                    :href="getAttrValue(selectedItem.attributes, field.key)"
                     target="_blank"
                     rel="noopener noreferrer"
                     style="color: var(--accent);"
                 >
-                  {{ displayValue(selectedItem.attributes?.[field.key], field) }}
+                  {{ displayValue(getAttrValue(selectedItem.attributes, field.key), field) }}
                 </a>
               </strong>
 
               <strong v-else>
-                {{ displayValue(selectedItem.attributes?.[field.key], field) }}
+                {{ displayValue(getAttrValue(selectedItem.attributes, field.key), field) }}
               </strong>
             </div>
 
@@ -1668,9 +1360,9 @@ onBeforeUnmount(() => {
                     compact
                     tLabel="Отдел"
                     all="Без отдела"
-                    :parent="departments"
+                    :parent="allDepartments"
                     children="name"
-                    value-key="name"
+                    value-key="key"
                 />
 
                 <UIMoloButton class="action small dept-add-btn" @click="openAddDepartmentModal">
@@ -1694,7 +1386,6 @@ onBeforeUnmount(() => {
                   class="editor-field"
                   :class="{ full: field.span === 2 || field.type === 'file' }"
               >
-                <!-- Ссылка (URL) -->
                 <UIMoloInput
                     v-if="field.type === 'link'"
                     v-model="itemForm.attributes[field.key]"
@@ -1704,7 +1395,6 @@ onBeforeUnmount(() => {
                     :placeholder="field.placeholder || 'https://example.com'"
                 />
 
-                <!-- Загрузка Файла / Фото -->
                 <div v-else-if="field.type === 'file'" class="file-uploader-box">
                   <label class="field-label-text">{{ field.label }} <span v-if="field.required"
                                                                           class="required">*</span></label>
@@ -1740,7 +1430,6 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <!-- Select -->
                 <UIMoloSelect
                     v-else-if="field.type === 'select'"
                     v-model="itemForm.attributes[field.key]"
@@ -1758,7 +1447,6 @@ onBeforeUnmount(() => {
                   </option>
                 </UIMoloSelect>
 
-                <!-- Date -->
                 <UIMoloInput
                     v-else-if="field.type === 'date'"
                     v-model="itemForm.attributes[field.key]"
@@ -1768,7 +1456,6 @@ onBeforeUnmount(() => {
                     :lRequired="field.required"
                 />
 
-                <!-- Number -->
                 <UIMoloInput
                     v-else-if="field.type === 'number'"
                     v-model="itemForm.attributes[field.key]"
@@ -1779,7 +1466,6 @@ onBeforeUnmount(() => {
                     :placeholder="field.placeholder"
                 />
 
-                <!-- Boolean / Toggle -->
                 <UIMoloToggle
                     v-else-if="field.type === 'boolean'"
                     v-model="itemForm.attributes[field.key]"
@@ -1789,7 +1475,6 @@ onBeforeUnmount(() => {
                     :label="itemForm.attributes[field.key] ? 'Да' : 'Нет'"
                 />
 
-                <!-- Text -->
                 <UIMoloInput
                     v-else
                     v-model="itemForm.attributes[field.key]"
@@ -1801,6 +1486,12 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+
+          <PluginSlot
+              target="directory"
+              slot-name="item-modal-fields"
+              :context="{ item: itemForm, directorySlug: currentType, isEditing }"
+          />
 
           <div class="editor-section">
             <div class="editor-section-title">
@@ -1818,20 +1509,22 @@ onBeforeUnmount(() => {
       </template>
     </UIMoloModal>
 
-    <!-- CREATE DEPARTMENT -->
+    <!-- CREATE / EDIT DEPARTMENT -->
     <UIMoloModal
         v-model="isAddDeptModalOpen"
-        title="Создание отдела"
-        confirm-text="Создать отдел"
+        :title="editingDeptKey ? 'Редактирование отдела' : 'Создание отдела'"
+        :confirm-text="editingDeptKey ? 'Сохранить' : 'Создать отдел'"
         cancel-text="Отмена"
         width="480px"
-        @confirm="saveNewDepartment"
+        @confirm="saveDepartment"
+        @cancel="editingDeptKey = null"
     >
       <template #body>
         <div class="editor-form">
           <UIMoloInput v-model="newDeptForm.name" compact lRequired tLabel="Название отдела"
                        placeholder="IT и разработка"/>
-          <UIMoloInput v-model="newDeptForm.key" compact tLabel="Системный ключ" placeholder="it_development"/>
+          <UIMoloInput v-model="newDeptForm.key" compact tLabel="Системный ключ" placeholder="it_development"
+                       :disabled="Boolean(editingDeptKey)"/>
           <UIMoloInput v-model="newDeptForm.description" compact tLabel="Описание"
                        placeholder="Описание подразделения..."/>
         </div>
@@ -1876,10 +1569,16 @@ onBeforeUnmount(() => {
         </UIMoloSection>
       </template>
       <template #footer>
-        <UIMoloButton class="close small" @click="requestDeleteDepartment(viewingDept!)">
-          <UIMoloSticker name="trash" :size="14"/>
-          Удалить отдел
-        </UIMoloButton>
+        <div class="dept-modal-footer">
+          <UIMoloButton class="action small" @click="openEditDepartmentModal(viewingDept!)">
+            <UIMoloSticker name="edit" :size="14"/>
+            Редактировать
+          </UIMoloButton>
+          <UIMoloButton class="close small" @click="requestDeleteDepartment(viewingDept!)">
+            <UIMoloSticker name="trash" :size="14"/>
+            Удалить отдел
+          </UIMoloButton>
+        </div>
       </template>
     </UIMoloModal>
 
@@ -1892,6 +1591,7 @@ onBeforeUnmount(() => {
         width="760px"
         :loading="definitionSaving"
         @confirm="saveNewDirectory"
+        @cancel="editingDefinitionSlug = null"
     >
       <template #body>
         <div class="editor-form">
@@ -1905,7 +1605,8 @@ onBeforeUnmount(() => {
                            placeholder="Например, Проекты"/>
             </div>
             <div class="editor-field">
-              <UIMoloInput v-model="newDirForm.slug" compact tLabel="Системный ключ" placeholder="projects"/>
+              <UIMoloInput v-model="newDirForm.slug" compact tLabel="Системный ключ" placeholder="projects"
+                           :disabled="Boolean(editingDefinitionSlug)"/>
             </div>
             <div class="editor-field">
               <UIMoloInput v-model="newDirForm.aliases" compact tLabel="Синонимы через запятую"
@@ -1939,7 +1640,6 @@ onBeforeUnmount(() => {
                 <UIMoloInput v-model="field.label" compact placeholder="Название поля"/>
                 <UIMoloInput v-model="field.key" compact placeholder="field_key"/>
 
-                <!-- Выбор типа поля включая Ссылку и Файл / Фото -->
                 <UIMoloSelect v-model="field.type" compact>
                   <option value="text">Текст</option>
                   <option value="number">Число</option>
@@ -1960,7 +1660,6 @@ onBeforeUnmount(() => {
                 <UIMoloSticker name="trash" :size="14"/>
               </UIMoloButton>
 
-              <!-- Настройка вариантов для типа select -->
               <div v-if="field.type === 'select'" class="builder-options">
                 <div class="options-heading">
                   <span>Варианты списка</span>
@@ -2051,7 +1750,6 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
 }
 
-/* HEADER */
 .directory-header {
   flex-shrink: 0;
   display: flex;
@@ -2164,7 +1862,6 @@ onBeforeUnmount(() => {
   color: var(--dir-text);
 }
 
-/* CONTENT */
 .directory-content {
   min-width: 0;
   min-height: 0;
@@ -2173,7 +1870,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   padding: 14px;
   gap: 12px;
-  overflow: hidden; /* Окно больше не растягивается */
+  overflow: hidden;
 }
 
 .stats-row {
@@ -2276,7 +1973,6 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 
-/* TOOLBAR */
 .table-toolbar {
   display: flex;
   align-items: center;
@@ -2316,14 +2012,12 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-/* GROUP FILTERS */
 .group-filters {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
 }
 
-/* TABLE */
 .table-container {
   flex: 1;
   min-height: 0;
@@ -2331,8 +2025,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   border: 1px solid var(--dir-border);
   border-radius: 9px;
-  background: rgba(0, 0, 0, 0.09);
-  overflow: hidden; /* Убрали height: 100% */
+  background: rgba(8, 13, 24, 0.55);
+  overflow: hidden;
 }
 
 .directory-table-wrap {
@@ -2340,26 +2034,51 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   overflow-x: auto;
-  overflow-y: auto; /* ВКЛЮЧАЕМ СКРОЛЛ */
+  overflow-y: auto;
+  border-radius: 8px;
   box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+.directory-table-wrap::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.directory-table-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.directory-table-wrap::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 999px;
+}
+
+.directory-table-wrap::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.48);
+}
+
+.directory-table-wrap::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .directory-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   text-align: left;
 }
 
 .directory-table th {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 3;
   height: 38px;
   padding: 0 12px;
   border-bottom: 1px solid var(--dir-border);
   color: #75839a;
-  background: #000000;
-  filter: opacity(1);
+  background: #0b1220;
   font-size: 9.5px;
   font-weight: 700;
   text-transform: uppercase;
@@ -2373,6 +2092,10 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid rgba(255, 255, 255, 0.045);
   color: #bac5d5;
   font-size: 11px;
+}
+
+.directory-table tbody tr:last-child td {
+  border-bottom: none;
 }
 
 .directory-table tbody tr {
@@ -2401,7 +2124,8 @@ onBeforeUnmount(() => {
 }
 
 .actions-column {
-  width: 115px;
+  width: 120px;
+  padding-right: 16px !important;
   text-align: right !important;
 }
 
@@ -2533,7 +2257,6 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
 }
 
-/* EMPTY AND LOADING */
 .table-state {
   min-height: 220px;
   height: 100%;
@@ -2568,7 +2291,6 @@ onBeforeUnmount(() => {
   margin-bottom: 3px;
 }
 
-/* DETAIL PANEL */
 .detail-panel {
   min-width: 0;
   display: flex;
@@ -2745,7 +2467,6 @@ onBeforeUnmount(() => {
   color: #8291a8;
 }
 
-/* EDITOR FORMS */
 .editor-form {
   display: flex;
   flex-direction: column;
@@ -2801,7 +2522,6 @@ onBeforeUnmount(() => {
   margin-bottom: 1px;
 }
 
-/* UI Загрузки Файлов */
 .file-uploader-box {
   display: flex;
   flex-direction: column;
@@ -2970,6 +2690,14 @@ onBeforeUnmount(() => {
 .person-info span {
   color: var(--dir-muted);
   font-size: 10px;
+}
+
+.dept-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  width: 100%;
 }
 
 @media (max-width: 1150px) {

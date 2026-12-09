@@ -147,6 +147,7 @@ const deleteModalText = computed(() =>
 
 const saveStatusText = computed(() => {
   if (saveState.value === 'saving') return 'Сохранение…'
+  if (saveState.value === 'offline-saved') return 'Сохранено локально (IndexedDB)'
   if (saveState.value === 'error') return 'Ошибка сохранения'
   if (saveState.value === 'saved' && lastSavedAt.value) {
     return 'Сохранено в ' + new Date(lastSavedAt.value).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
@@ -874,8 +875,8 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="btn-group">
-        <UIMoloButton class="save-status-badge small" :class="{ error: saveState === 'error', saving: saveState === 'saving' }">
+      <section class="btn-group">
+        <UIMoloButton class="save-status-badge small" :class="{ error: saveState === 'error', saving: saveState === 'saving', offline: saveState === 'offline-saved' }">
           <span class="save-dot"></span>
           {{ saveStatusText }}
         </UIMoloButton>
@@ -929,7 +930,7 @@ onUnmounted(() => {
             </button>
           </div>
         </div>
-      </div>
+      </section>
     </header>
 
     <!-- ОСНОВНОЙ ЛЕЙАУТ -->
@@ -1692,6 +1693,15 @@ onUnmounted(() => {
 
 .save-status-badge.error .save-dot {
   background: #f87171;
+}
+
+.save-status-badge.offline {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+.save-status-badge.offline .save-dot {
+  background: #fbbf24;
 }
 
 @keyframes pulse {

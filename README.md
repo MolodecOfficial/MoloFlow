@@ -1,75 +1,20 @@
-# Nuxt Minimal Starter
+# MoloFlow Platform
 
-Look at the [Nuxt documentation](https://nuxt.com/docs/getting-started/introduction) to learn more.
+Existing Nuxt/Nitro MoloFlow project. The original source layout (`app/`, `server/`, `stores/`, `electron/`) is preserved.
 
-## Setup
+## Core integration
 
-Make sure to install dependencies:
+The application consumes two sibling packages:
 
-```bash
-# npm
-npm install
+- `@moloflow/core` from `../MoloFlow-Core`
+- `@moloflow/platform-adapters` from `../MoloFlow-Adapters`
 
-# pnpm
-pnpm install
+Install from this directory with `npm install`. The local package dependencies build their TypeScript distributions during package preparation.
 
-# yarn
-yarn install
+The browser API plugin now uses Core's JWT decoding and injected-storage auth-header builder. Existing auth helper imports use the browser adapter, while server authorization remains in server-only code.
 
-# bun
-bun install
-```
+See `../MoloFlow-Delivery-ARCHITECTURE.md` for boundaries, security rules and migration status.
 
-## Development Server
+## Important source-archive limitation
 
-Start the development server on `http://localhost:3000`:
-
-```bash
-# npm
-npm run dev
-
-# pnpm
-pnpm dev
-
-# yarn
-yarn dev
-
-# bun
-bun run dev
-```
-
-## Production
-
-Build the application for production:
-
-```bash
-# npm
-npm run build
-
-# pnpm
-pnpm build
-
-# yarn
-yarn build
-
-# bun
-bun run build
-```
-
-Locally preview production build:
-
-```bash
-# npm
-npm run preview
-
-# pnpm
-pnpm preview
-
-# yarn
-yarn preview
-
-# bun
-bun run preview
-```
-
-Check out the [deployment documentation](https://nuxt.com/docs/getting-started/deployment) for more information.
+The ZIP supplied for this migration did not include the original package manifest, lockfile, TypeScript config or Electron Forge config. The added manifest is a bootstrap derived from imports, not a recovered lockfile. Pin verified dependency versions before release builds.

@@ -1,6 +1,6 @@
 <!-- MoloWindow.vue -->
 <script setup lang="ts">
-import type { WindowItem, OpenWindowOptions } from '~/types/window'
+import type { WindowItem, OpenWindowOptions, WindowSnapState } from '~/types/window'
 import { useWindowManager } from '~/composables/window/useWindowManager'
 import { useWindowDrag } from '~/composables/window/useWindowDrag'
 import { useWindowResize } from '~/composables/window/useWindowResize'
@@ -27,6 +27,8 @@ const emit = defineEmits<{
   'move': [position: { x: number; y: number }]
   'resize': [size: { width: number; height: number }]
   'maximize': []
+  'snap': [snapState: WindowSnapState]
+  'snap-preview': [snapState: WindowSnapState]
 }>()
 
 const { openWindow, updateWindowData, updateWindowTitle } = useWindowManager()
@@ -43,6 +45,8 @@ const currentTheme = ref()
 const currentButtonStyle = ref()
 
 const isMaximized = computed(() => props.window?.size?.isMaximized === true)
+const snapState = computed(() => props.window?.snapState || null)
+const isSnapped = computed(() => !isMaximized.value && (snapState.value === 'left' || snapState.value === 'right'))
 
 const refreshKey = ref(0)
 
@@ -137,6 +141,31 @@ const windowSize = ref({
   minHeight: props.window?.size?.minHeight || 200
 })
 
+watch(
+  () => props.window?.position,
+  (newPos) => {
+    if (newPos && !isDragging.value) {
+      windowPosition.value = { x: newPos.x, y: newPos.y }
+    }
+  },
+  { deep: true }
+)
+
+watch(
+  () => props.window?.size,
+  (newSize) => {
+    if (newSize && !isResizing.value) {
+      windowSize.value = {
+        width: newSize.width,
+        height: newSize.height,
+        minWidth: newSize.minWidth || windowSize.value.minWidth,
+        minHeight: newSize.minHeight || windowSize.value.minHeight
+      }
+    }
+  },
+  { deep: true }
+)
+
 const {
   isDragging,
   handleDragStart,
@@ -145,9 +174,36 @@ const {
 } = useWindowDrag({
   initialPosition: windowPosition,
   windowSize: windowSize,
+  isSnapped: isSnapped,
+  isMaximized: isMaximized,
   onMove: (position) => {
     windowPosition.value = position
     emit('move', position)
+  },
+  onSnapPreview: (zone) => {
+    emit('snap-preview', zone)
+  },
+  onSnapRelease: (zone) => {
+    if (zone === 'top') {
+      emit('maximize')
+    } else if (zone === 'left' || zone === 'right') {
+      emit('snap', zone)
+    }
+  },
+  onRestoreDrag: (mousePos) => {
+    if (isMaximized.value) {
+      emit('maximize')
+    }
+    if (snapState.value) {
+      emit('snap', null)
+    }
+    const restoredW = props.window?.previousSize?.width || windowSize.value.width
+    const newPos = {
+      x: Math.max(0, mousePos.clientX - restoredW / 2),
+      y: Math.max(0, mousePos.clientY - 20)
+    }
+    windowPosition.value = newPos
+    emit('move', newPos)
   }
 })
 
@@ -186,11 +242,38 @@ const containerStyle = computed(() => {
   if (isMaximized.value) {
     return {
       zIndex: currentZIndex,
+      position: 'fixed' as const,
       left: '0px',
       top: '0px',
       borderRadius: '0',
-      width: 'calc(100vw - 0px)',
-      height: 'calc(100vh - 0px)',
+      width: '100vw',
+      height: '100vh',
+      transition: disableTransition ? 'none' : undefined
+    }
+  }
+
+  if (snapState.value === 'left') {
+    return {
+      zIndex: currentZIndex,
+      position: 'fixed' as const,
+      left: '8px',
+      top: '8px',
+      width: 'calc(50vw - 12px)',
+      height: 'calc(100vh - 16px)',
+      borderRadius: '14px',
+      transition: disableTransition ? 'none' : undefined
+    }
+  }
+
+  if (snapState.value === 'right') {
+    return {
+      zIndex: currentZIndex,
+      position: 'fixed' as const,
+      left: 'calc(50vw + 4px)',
+      top: '8px',
+      width: 'calc(50vw - 12px)',
+      height: 'calc(100vh - 16px)',
+      borderRadius: '14px',
       transition: disableTransition ? 'none' : undefined
     }
   }
@@ -208,7 +291,7 @@ const containerStyle = computed(() => {
 })
 
 const getResizeCursor = (edge: string) => {
-  if (isMaximized.value) return 'default'
+  if (isMaximized.value || isSnapped.value) return 'default'
   const cursors: Record<string, string> = {
     'n': 'ns-resize', 's': 'ns-resize',
     'w': 'ew-resize', 'e': 'ew-resize',
@@ -341,6 +424,9 @@ watch(() => props.window?.zIndex, (newZIndex) => {
       :data-window-key="props.window?.key"
       :class="{
       'maximized': isMaximized,
+      'snapped': isSnapped,
+      'snapped-left': snapState === 'left',
+      'snapped-right': snapState === 'right',
       'minimizing': isMinimizing,
       'closing': isClosing
     }"
@@ -352,7 +438,8 @@ watch(() => props.window?.zIndex, (newZIndex) => {
         :class="{
         dragging: isDragging,
         resizing: isResizing,
-        'maximized': isMaximized
+        'maximized': isMaximized,
+        'snapped': isSnapped
       }"
         :style="windowStyles"
     >
@@ -406,7 +493,7 @@ _          </button>
               class="control-btn maximize"
               @click="toggleMaximize"
               @mousedown.stop
-              :title="isMaximized ? 'Восстановить' : 'На весь экран'"
+              :title="isMaximized ? 'Восстановить' : (isSnapped ? 'Развернуть' : 'На весь экран')"
               v-if="!isModal"
           >
             <UIMoloSticker :name="isMaximized ? 'fullscreen-exit' : 'fullscreen'" :size="16" />
@@ -431,7 +518,7 @@ _          </button>
         </div>
       </div>
 
-      <template v-if="!isMaximized">
+      <template v-if="!isMaximized && !isSnapped">
         <div
             v-for="edge in ['n', 's', 'w', 'e', 'nw', 'ne', 'sw', 'se']"
             :key="edge"
@@ -469,6 +556,12 @@ _          </button>
 
 .window-container.maximized .window-header {
   cursor: auto;
+}
+
+.window-container.snapped-left,
+.window-container.snapped-right {
+  position: fixed;
+  border-radius: 14px;
 }
 
 .window-container.minimizing {

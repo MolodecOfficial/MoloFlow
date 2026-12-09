@@ -3,6 +3,7 @@
 import { defineEventHandler, getRouterParam, createError } from 'h3'
 import { resolveActor, toHttpError } from '~~/server/utils/moloDb/access'
 import { tenantModels } from '~~/server/utils/tenant/tenantDb'
+import { ensureCompanyDb } from '~~/server/utils/tenant/enterpriseDb'
 import { LIMITS } from '~~/server/utils/moloDb/schema'
 
 export default defineEventHandler(async (event) => {
@@ -10,6 +11,9 @@ export default defineEventHandler(async (event) => {
         const enterpriseId = getRouterParam(event, 'id')
         if (!enterpriseId) throw createError({ statusCode: 400, message: 'Не указано предприятие' })
         await resolveActor(event, enterpriseId, 'data')
+
+        // Гарантируем актуальность системных коллекций (profile, modules, plugins)
+        await ensureCompanyDb(enterpriseId)
 
         const { MoloDatabase } = tenantModels(enterpriseId)
         const docs: any[] = await MoloDatabase.find().sort({ name: 1 }).lean()

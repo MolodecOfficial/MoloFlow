@@ -1,5 +1,6 @@
 import { defineNuxtPlugin } from '#app'
 import { ofetch } from 'ofetch'
+import { executeWithOfflineSupport } from '~/utils/offline/offlineFetchHandler'
 
 export default defineNuxtPlugin(() => {
     function resolveClientEnterpriseId(): string {
@@ -39,7 +40,7 @@ export default defineNuxtPlugin(() => {
         return { token, userId }
     }
 
-    const customFetch = ofetch.create({
+    const baseFetch = ofetch.create({
         onRequest({ options }) {
             const headers: Record<string, string> = {}
 
@@ -69,5 +70,9 @@ export default defineNuxtPlugin(() => {
         }
     })
 
-    globalThis.$fetch = customFetch
+    const offlineAwareFetch = ((request: any, options?: any) =>
+        executeWithOfflineSupport(String(request), options, baseFetch as any)) as typeof baseFetch
+
+    Object.assign(offlineAwareFetch, baseFetch)
+    globalThis.$fetch = offlineAwareFetch
 })

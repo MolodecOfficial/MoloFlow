@@ -58,8 +58,6 @@ export async function resolveFolderId(enterpriseId: string, value: unknown): Pro
     return id
 }
 
-export const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
 export function encodeData(type: DocType, data: unknown): string {
     if (type === 'word' || type === 'pdf' || type === 'image') {
         if (data !== undefined && data !== null && typeof data !== 'string') {
@@ -158,9 +156,15 @@ export function serializeVersion(v: any) {
 
 type SnapshotSource = { _id: Types.ObjectId | string; enterpriseId: string; content: string }
 
-export async function createSnapshot(doc: SnapshotSource, comment: string) {
+export async function createSnapshot(doc: SnapshotSource, comment: string, clientVersionId?: string | null) {
     const WorkspaceDocumentVersion = versionModel(doc.enterpriseId, doc._id)
+    const validClientId = typeof clientVersionId === 'string' && OID_RE.test(clientVersionId) ? clientVersionId.toLowerCase() : null
+    if (validClientId) {
+        const existing = await WorkspaceDocumentVersion.findById(validClientId).lean()
+        if (existing) return existing
+    }
     const version = await WorkspaceDocumentVersion.create({
+        ...(validClientId ? { _id: validClientId } : {}),
         documentId: doc._id,
         enterpriseId: doc.enterpriseId,
         content: doc.content,

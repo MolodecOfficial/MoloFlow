@@ -90,7 +90,6 @@ const removeNote = (id: string) => {
   position: absolute;
   top: -12px;
   right: -12px;
-  background: transparent;
   border: none;
   color: #888;
   cursor: pointer;
